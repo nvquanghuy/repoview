@@ -15,6 +15,7 @@ I noticed my marketing team, when working with Claude Code and lots of markdown 
 - **CSV rendering** — automatic conversion to styled HTML tables
 - **Search** — press `t` or `/` (or tap the search icon) for one search box. File and folder names match as you type (fuzzy), and notes whose contents match are listed below them with the matching lines; all words must match, `"quoted phrases"` match exactly, and opening a note scrolls to the first hit
 - **Recent files** — the sidebar lists the files changed most recently anywhere in the folder (including new, uncommitted ones), so a file an agent just wrote is one click away. Search shows them before you type, so `t` then `Enter` opens the newest
+- **Grid view** — press `v` (or use the switch in the listing header) to see a folder as thumbnails: images, PDF first pages (with poppler installed), live HTML previews and the start of each note. See [docs/design/folder-grid-view.md](docs/design/folder-grid-view.md)
 - **Backlinks** — markdown notes list the notes that link to them (`[[wiki links]]`, `![[embeds]]`, and relative `[text](note.md)` links), most recently edited first; tap one to jump to the link
 - **Live reload** — WebSocket-based file watching with fsnotify; changes appear instantly
 - **Single binary** — all HTML/CSS/JS embedded via `go:embed`, no external dependencies at runtime

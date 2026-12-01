@@ -72,6 +72,10 @@ type TreeEntry struct {
 	Extension string `json:"extension,omitempty"`
 	Size      int64  `json:"size"`
 	ModTime   int64  `json:"modTime"`
+	// Thumb: the grid view can ask /api/thumb for this file.
+	Thumb bool `json:"thumb,omitempty"`
+	// PreviewURL: HTML files, where the grid view's live preview loads from.
+	PreviewURL string `json:"previewURL,omitempty"`
 }
 
 func main() {
@@ -230,14 +234,21 @@ func handleTree(w http.ResponseWriter, r *http.Request) {
 			size = info.Size()
 			modTime = info.ModTime().UnixMilli()
 		}
-		result = append(result, TreeEntry{
+		entry := TreeEntry{
 			Name:      name,
 			Path:      relPath,
 			IsDir:     e.IsDir(),
 			Extension: ext,
 			Size:      size,
 			ModTime:   modTime,
-		})
+		}
+		if !e.IsDir() {
+			entry.Thumb = thumbKind(name) != ""
+			if lower := strings.ToLower(ext); lower == "html" || lower == "htm" {
+				entry.PreviewURL = previewURLFor(r, relPath)
+			}
+		}
+		result = append(result, entry)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

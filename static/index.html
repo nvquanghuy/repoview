@@ -349,6 +349,157 @@
                 width: 140px;
                 text-align: right;
             }
+            .dir-view-toggle {
+                display: inline-flex;
+                flex-shrink: 0;
+                margin-left: 8px;
+                border: 1px solid var(--rv-border);
+                border-radius: 5px;
+                overflow: hidden;
+            }
+            .dir-view-toggle button {
+                background: none;
+                border: none;
+                padding: 2px 5px;
+                color: var(--rv-text-secondary);
+                cursor: pointer;
+                display: inline-flex;
+                align-items: center;
+            }
+            .dir-view-toggle button + button {
+                border-left: 1px solid var(--rv-border);
+            }
+            .dir-view-toggle button:hover {
+                color: var(--rv-text);
+            }
+            .dir-view-toggle button.active {
+                background: var(--rv-border);
+                color: var(--rv-text);
+            }
+            .dir-view-toggle svg {
+                width: 14px;
+                height: 14px;
+            }
+
+            /* Grid view: a card per entry with a preview of the file. */
+            .dir-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+                gap: 12px;
+                padding: 12px;
+            }
+            .dir-grid.folders + .dir-grid.files {
+                padding-top: 0;
+            }
+            .dir-card {
+                display: flex;
+                flex-direction: column;
+                min-width: 0;
+                border: 1px solid var(--rv-border);
+                border-radius: 6px;
+                overflow: hidden;
+                cursor: pointer;
+                background: var(--rv-bg);
+            }
+            .dir-card:hover {
+                border-color: var(--rv-text-secondary);
+            }
+            .dir-card:hover .dir-card-caption {
+                background: var(--rv-bg-secondary);
+            }
+            .dir-card-thumb {
+                position: relative;
+                aspect-ratio: 4 / 3;
+                overflow: hidden;
+                background: var(--rv-bg-secondary);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                border-bottom: 1px solid var(--rv-border);
+            }
+            .dir-card-thumb img {
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+                object-position: top;
+                display: block;
+            }
+            .dir-card-thumb img.contain {
+                object-fit: contain;
+                object-position: center;
+                padding: 8px;
+            }
+            .dir-card-thumb .big-icon svg {
+                width: 48px;
+                height: 48px;
+            }
+            .dir-card-thumb .big-icon.folder {
+                color: var(--rv-icon-folder);
+            }
+            .dir-card-thumb .big-icon.file {
+                color: var(--rv-text-secondary);
+            }
+            /* HTML pages render at 4x the card's width, scaled down. */
+            .dir-card-thumb iframe {
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 400%;
+                height: 400%;
+                transform: scale(0.25);
+                transform-origin: 0 0;
+                border: 0;
+                background: #fff;
+                pointer-events: none;
+            }
+            .dir-card-thumb pre.excerpt {
+                position: absolute;
+                inset: 0;
+                margin: 0;
+                padding: 8px 10px;
+                font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+                color: var(--rv-text-secondary);
+                background: var(--rv-bg);
+                white-space: pre-wrap;
+                word-break: break-word;
+                overflow: hidden;
+                text-align: left;
+            }
+            .dir-card-caption {
+                padding: 6px 8px;
+                font-size: 13px;
+                min-width: 0;
+            }
+            .dir-card-caption .name {
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+                word-break: break-word;
+                line-height: 1.3;
+            }
+            .dir-card.folder .dir-card-caption {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 10px 10px;
+            }
+            .dir-card.folder .icon {
+                display: inline-flex;
+                flex-shrink: 0;
+                color: var(--rv-icon-folder);
+            }
+            .dir-card.folder .name {
+                -webkit-line-clamp: 1;
+            }
+            .dir-card-caption .meta {
+                margin-top: 2px;
+                font-size: 11px;
+                color: var(--rv-text-secondary);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
 
             /* ── Tree ─────────────────────────────────────────────────── */
             .tree-item {
@@ -1881,6 +2032,11 @@
                 .dir-sort.modified {
                     display: none;
                 }
+                .dir-grid {
+                    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+                    gap: 8px;
+                    padding: 8px;
+                }
                 #go-to-file-btn kbd {
                     display: none;
                 }
@@ -3094,6 +3250,30 @@
                 }
             } catch (e) {}
             var lastDirListing = null;
+            // List or grid (thumbnails), remembered across reloads; "v" toggles.
+            var dirView = "list";
+            try {
+                if (localStorage.getItem("dirView") === "grid") dirView = "grid";
+            } catch (e) {}
+
+            function rerenderDirListing() {
+                var listing = document.querySelector("#content-area .dir-listing");
+                if (listing && lastDirListing) {
+                    listing.outerHTML = renderDirListing(lastDirListing.items, lastDirListing.path);
+                    bindDirListingClicks();
+                }
+            }
+
+            function setDirView(view) {
+                if (view === dirView) return;
+                dirView = view;
+                try { localStorage.setItem("dirView", dirView); } catch (e) {}
+                rerenderDirListing();
+            }
+
+            function toggleDirView() {
+                setDirView(dirView === "grid" ? "list" : "grid");
+            }
 
             function sortDirItems(items) {
                 var sign = dirSort.dir === "desc" ? -1 : 1;
@@ -3114,11 +3294,7 @@
                     dirSort = { key: key, dir: DIR_SORT_DEFAULT_DIR[key] };
                 }
                 try { localStorage.setItem("dirSort", JSON.stringify(dirSort)); } catch (e) {}
-                var listing = document.querySelector("#content-area .dir-listing");
-                if (listing && lastDirListing) {
-                    listing.outerHTML = renderDirListing(lastDirListing.items, lastDirListing.path);
-                    bindDirListingClicks();
-                }
+                rerenderDirListing();
             }
 
             function dirSortButton(key, label) {
@@ -3133,19 +3309,114 @@
                     "</button>";
             }
 
+            var VIEW_ICONS = {
+                list: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm3.75-1.5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5Zm0 5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5Zm0 5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5ZM3 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm-1 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></svg>',
+                grid: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M1 2.75C1 1.784 1.784 1 2.75 1h2.5C6.216 1 7 1.784 7 2.75v2.5A1.75 1.75 0 0 1 5.25 7h-2.5A1.75 1.75 0 0 1 1 5.25Zm1.75-.25a.25.25 0 0 0-.25.25v2.5c0 .138.112.25.25.25h2.5a.25.25 0 0 0 .25-.25v-2.5a.25.25 0 0 0-.25-.25ZM9 2.75C9 1.784 9.784 1 10.75 1h2.5C14.216 1 15 1.784 15 2.75v2.5A1.75 1.75 0 0 1 13.25 7h-2.5A1.75 1.75 0 0 1 9 5.25Zm1.75-.25a.25.25 0 0 0-.25.25v2.5c0 .138.112.25.25.25h2.5a.25.25 0 0 0 .25-.25v-2.5a.25.25 0 0 0-.25-.25ZM1 10.75C1 9.784 1.784 9 2.75 9h2.5C6.216 9 7 9.784 7 10.75v2.5A1.75 1.75 0 0 1 5.25 15h-2.5A1.75 1.75 0 0 1 1 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v2.5c0 .138.112.25.25.25h2.5a.25.25 0 0 0 .25-.25v-2.5a.25.25 0 0 0-.25-.25ZM9 10.75C9 9.784 9.784 9 10.75 9h2.5c.966 0 1.75.784 1.75 1.75v2.5A1.75 1.75 0 0 1 13.25 15h-2.5A1.75 1.75 0 0 1 9 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v2.5c0 .138.112.25.25.25h2.5a.25.25 0 0 0 .25-.25v-2.5a.25.25 0 0 0-.25-.25Z"/></svg>',
+            };
+
+            function dirViewToggle() {
+                function btn(view, label) {
+                    var active = dirView === view;
+                    return '<button type="button" data-view="' + view + '" class="' + (active ? "active" : "") +
+                        '" aria-pressed="' + active + '" title="' + label + ' view (v)" aria-label="' + label + ' view">' +
+                        VIEW_ICONS[view] + "</button>";
+                }
+                return '<span class="dir-view-toggle">' + btn("list", "List") + btn("grid", "Grid") + "</span>";
+            }
+
+            // Images the browser can draw but the server doesn't thumbnail;
+            // shown from the raw file when it is small enough.
+            var BROWSER_IMAGE_EXT = { svg: 1, webp: 1, avif: 1, bmp: 1, ico: 1, png: 1, jpg: 1, jpeg: 1, gif: 1 };
+            var RAW_IMAGE_MAX = 5 * 1024 * 1024;
+            var EXCERPT_EXT = {
+                md: 1, mdx: 1, markdown: 1, txt: 1, csv: 1, tsv: 1, json: 1, jsonl: 1, yaml: 1, yml: 1,
+                toml: 1, ini: 1, log: 1, go: 1, py: 1, js: 1, ts: 1, tsx: 1, jsx: 1, sh: 1, css: 1,
+                rb: 1, rs: 1, java: 1, c: 1, h: 1, cpp: 1, sql: 1, xml: 1, env: 1,
+            };
+            var HTML_PREVIEW_MAX = 1024 * 1024;
+
+            function fileExt(name) {
+                var i = name.lastIndexOf(".");
+                return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+            }
+
+            function rawImageOK(item) {
+                return BROWSER_IMAGE_EXT[fileExt(item.name)] && (item.size || 0) <= RAW_IMAGE_MAX;
+            }
+
+            function cardThumb(item) {
+                if (item.isDir) {
+                    return '<span class="big-icon folder">' + SVG.folderClosed + "</span>";
+                }
+                var ext = fileExt(item.name);
+                var icon = '<span class="big-icon file">' + getFileIcon(item.name) + "</span>";
+                if (item.thumb) {
+                    var src = RV.base + "/api/thumb?path=" + encodeURIComponent(item.path) + "&v=" + (item.modTime || 0);
+                    return '<img loading="lazy" decoding="async" alt="" data-fallback="' +
+                        (rawImageOK(item) ? "raw" : "icon") + '" src="' + escAttr(src) + '">';
+                }
+                if (rawImageOK(item)) {
+                    return '<img class="' + (ext === "svg" || ext === "ico" ? "contain" : "") +
+                        '" loading="lazy" decoding="async" alt="" data-fallback="icon" src="' +
+                        escAttr(rawURLFor(item.path)) + '">';
+                }
+                if (item.previewURL && (item.size || 0) <= HTML_PREVIEW_MAX) {
+                    // Same sandbox as the file view's preview; never focusable.
+                    return '<iframe sandbox="allow-scripts" loading="lazy" tabindex="-1" aria-hidden="true" src="' +
+                        escAttr(item.previewURL) + '"></iframe>';
+                }
+                if (EXCERPT_EXT[ext] && item.size > 0) {
+                    return icon + '<pre class="excerpt" data-excerpt="' + escAttr(item.path) + '" hidden></pre>';
+                }
+                return icon;
+            }
+
+            function renderDirCard(item) {
+                if (item.isDir) {
+                    // Folders are compact tiles; the space goes to file previews.
+                    return '<div class="dir-card folder" data-path="' + escAttr(item.path) +
+                        '" data-isdir="true" title="' + escAttr(item.name) + '">' +
+                        '<div class="dir-card-caption"><span class="icon">' + SVG.folderClosed + "</span>" +
+                        '<span class="name">' + esc(item.name) + "</span></div></div>";
+                }
+                var meta = item.isDir ? "" : formatFileSize(item.size) + " · " + formatDate(item.modTime);
+                return '<div class="dir-card" data-path="' + escAttr(item.path) + '" data-isdir="' + item.isDir +
+                    '" title="' + escAttr(item.name) + '">' +
+                    '<div class="dir-card-thumb">' + cardThumb(item) + "</div>" +
+                    '<div class="dir-card-caption"><div class="name">' + esc(item.name) + "</div>" +
+                    (meta ? '<div class="meta">' + meta + "</div>" : "") + "</div></div>";
+            }
+
             function renderDirListing(items, dirPath) {
                 lastDirListing = { items: items, path: dirPath };
                 sortDirItems(items);
-                var html = '<div class="dir-listing">' +
+                var grid = dirView === "grid";
+                var html = '<div class="dir-listing' + (grid ? " grid" : "") + '">' +
                     '<div class="dir-listing-header">' +
                     dirSortButton("name", "Name") +
                     dirSortButton("size", "Size") +
                     dirSortButton("modified", "Modified") +
+                    dirViewToggle() +
                     "</div>";
+                var parent = null;
                 if (dirPath) {
-                    var parent = dirPath.includes("/")
+                    parent = dirPath.includes("/")
                         ? dirPath.substring(0, dirPath.lastIndexOf("/"))
                         : "";
+                }
+                if (grid) {
+                    // Folders (always sorted first) get their own grid of tiles.
+                    var dirs = "", files = "";
+                    if (parent !== null) dirs += renderDirCard({ name: "..", path: parent, isDir: true });
+                    for (var g = 0; g < items.length; g++) {
+                        if (items[g].isDir) dirs += renderDirCard(items[g]);
+                        else files += renderDirCard(items[g]);
+                    }
+                    if (dirs) html += '<div class="dir-grid folders">' + dirs + "</div>";
+                    if (files) html += '<div class="dir-grid files">' + files + "</div>";
+                    return html + "</div>";
+                }
+                if (parent !== null) {
                     html +=
                         '<div class="dir-listing-row" data-path="' +
                         escAttr(parent) +
@@ -3183,6 +3454,31 @@
                 return html;
             }
 
+            // Text excerpts load when their card scrolls into view: the first
+            // few KB of the file, fetched with a Range request.
+            var excerptObserver = "IntersectionObserver" in window
+                ? new IntersectionObserver(function (entries) {
+                      entries.forEach(function (en) {
+                          if (!en.isIntersecting) return;
+                          excerptObserver.unobserve(en.target);
+                          loadExcerpt(en.target.querySelector("pre.excerpt"));
+                      });
+                  }, { rootMargin: "200px" })
+                : null;
+
+            async function loadExcerpt(pre) {
+                if (!pre) return;
+                try {
+                    var res = await rvFetch(rawURLFor(pre.dataset.excerpt), { headers: { Range: "bytes=0-2047" } });
+                    if (!res.ok) return;
+                    var text = new TextDecoder("utf-8").decode(await res.arrayBuffer());
+                    // Skip Markdown frontmatter so the card shows the note itself.
+                    text = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^\s+/, "");
+                    if (!text || /\u0000/.test(text)) return;
+                    pre.textContent = text;
+                    pre.hidden = false;
+                } catch (e) {}
+            }
             /* ── Navigate to directory ────────────────────────────────── */
             async function navigateTo(path, skipPush) {
                 closeSidebar();
@@ -3260,7 +3556,30 @@
                         setDirSort(btn.dataset.sort);
                     };
                 });
-                var rows = document.querySelectorAll(".dir-listing-row");
+                document.querySelectorAll(".dir-listing .dir-view-toggle button").forEach(function (btn) {
+                    btn.onclick = function () {
+                        setDirView(btn.dataset.view);
+                    };
+                });
+                document.querySelectorAll(".dir-card-thumb img").forEach(function (img) {
+                    img.onerror = function () {
+                        var card = img.closest(".dir-card");
+                        if (img.dataset.fallback === "raw" && card) {
+                            // The server couldn't scale it; let the browser try.
+                            img.dataset.fallback = "icon";
+                            img.src = rawURLFor(card.dataset.path);
+                            return;
+                        }
+                        var name = card ? card.title : "";
+                        img.outerHTML = '<span class="big-icon file">' + getFileIcon(name) + "</span>";
+                    };
+                });
+                document.querySelectorAll(".dir-card-thumb pre.excerpt").forEach(function (pre) {
+                    // Observe the visible box: a hidden element never intersects.
+                    if (excerptObserver) excerptObserver.observe(pre.parentNode);
+                    else loadExcerpt(pre);
+                });
+                var rows = document.querySelectorAll(".dir-listing-row, .dir-card");
                 rows.forEach(function (row) {
                     row.onclick = function () {
                         var p = row.dataset.path;
@@ -5941,6 +6260,12 @@
                 if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
                     e.preventDefault();
                     openSearch();
+                }
+                // v: switch the folder listing between list and grid
+                if (e.key === "v" && !e.ctrlKey && !e.metaKey && !e.altKey &&
+                    document.querySelector("#content-area .dir-listing")) {
+                    e.preventDefault();
+                    toggleDirView();
                 }
                 // Alt+C: Collapse all sections
                 if (e.altKey && e.key === "c") {

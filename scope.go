@@ -219,6 +219,7 @@ func apiHandler() *http.ServeMux {
 	mux.HandleFunc("/api/backlinks", handleBacklinks)
 	mux.HandleFunc("/api/raw", handleRaw)
 	mux.HandleFunc("/api/jsonl", handleJSONL)
+	mux.HandleFunc("/api/thumb", handleThumb)
 	mux.HandleFunc(rawPrefix, handleRawPath)
 	return mux
 }

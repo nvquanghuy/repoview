@@ -347,6 +347,93 @@ test.describe("Directory listing sort", () => {
   });
 });
 
+test.describe("Directory grid view", () => {
+  const card = (page, name) =>
+    page.locator("#content-area .dir-card").filter({ has: page.locator(".name", { hasText: name }) });
+
+  test.afterEach(async ({ page }) => {
+    await page.evaluate(() => localStorage.removeItem("dirView"));
+  });
+
+  test("toggle button switches to thumbnails and is remembered", async ({ page }) => {
+    await page.goto("/");
+    await page.evaluate(() => localStorage.removeItem("dirView"));
+    await page.reload();
+    await expect(page.locator("#content-area .dir-listing-row").first()).toBeVisible();
+    await expect(page.locator("#content-area .dir-card")).toHaveCount(0);
+
+    await page.locator('.dir-view-toggle button[data-view="grid"]').click();
+    await expect(page.locator('.dir-view-toggle button[data-view="grid"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#content-area .dir-listing-row")).toHaveCount(0);
+    // Folders come first, as in the list.
+    await expect(card(page, "hello.md")).toBeVisible();
+    const order = await page.locator("#content-area .dir-card .name").allTextContents();
+    expect(order.indexOf("subdir")).toBeLessThan(order.indexOf("README.md"));
+
+    // Text files show the start of the file, without frontmatter.
+    // They load once the card scrolls into view.
+    await card(page, "hello.md").scrollIntoViewIfNeeded();
+    await expect(card(page, "hello.md").locator("pre.excerpt")).toContainText("# Hello World");
+    await expect(card(page, "hello.md").locator("pre.excerpt")).toBeVisible();
+    // HTML pages render a live, sandboxed preview.
+    const frame = card(page, "sample.html").locator("iframe");
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(frame).toHaveAttribute("src", /\/_raw\/sample\.html$/);
+    // SVGs are drawn from the raw file.
+    await expect(card(page, "icon.svg").locator("img")).toHaveAttribute("src", /\/_raw\/icon\.svg$/);
+    // pixel.png is too broken for the server to scale; the browser gets the raw file.
+    const pixel = card(page, "pixel.png").locator("img");
+    await pixel.scrollIntoViewIfNeeded();
+    await expect(pixel).toHaveAttribute("src", /\/_raw\/pixel\.png$/);
+
+    await page.reload();
+    await expect(page.locator("#content-area .dir-card").first()).toBeVisible();
+
+    // Cards navigate like rows.
+    await card(page, "subdir").click();
+    await expect(card(page, "nested.md")).toBeVisible();
+    await card(page, "..").click();
+    await expect(card(page, "subdir")).toBeVisible();
+    await card(page, "hello.md").click();
+    await expect(page.locator("#content-area .markdown-body")).toBeVisible();
+  });
+
+  test("'v' toggles the view, but not while typing", async ({ page }) => {
+    await page.goto("/");
+    await page.evaluate(() => localStorage.removeItem("dirView"));
+    await page.reload();
+    await expect(page.locator("#content-area .dir-listing-row").first()).toBeVisible();
+    await page.keyboard.press("v");
+    await expect(page.locator("#content-area .dir-card").first()).toBeVisible();
+    // Sorting still applies in the grid.
+    await page.locator(".dir-listing-header .dir-sort.name").click();
+    await expect(page.locator("#content-area .dir-card .name").first()).toHaveText("subdir");
+    await page.locator(".dir-listing-header .dir-sort.name").click();
+    await page.keyboard.press("v");
+    await expect(page.locator("#content-area .dir-listing-row").first()).toBeVisible();
+
+    await page.keyboard.press("t");
+    await expect(page.locator("#search-overlay")).toHaveClass(/open/);
+    await page.locator("#search-input").type("v");
+    await expect(page.locator("#search-input")).toHaveValue("v");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#content-area .dir-card")).toHaveCount(0);
+  });
+
+  test("PDFs and images get server thumbnails", async ({ page, request }) => {
+    const res = await request.get("/api/thumb?path=test.pdf");
+    test.skip(res.status() === 404, "pdftoppm not installed");
+    expect(res.headers()["content-type"]).toBe("image/jpeg");
+    await page.goto("/");
+    await page.evaluate(() => localStorage.setItem("dirView", "grid"));
+    await page.reload();
+    const img = card(page, "test.pdf").locator("img");
+    await img.scrollIntoViewIfNeeded();
+    await expect(img).toHaveAttribute("src", /\/api\/thumb\?path=test\.pdf&v=\d+/);
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+  });
+});
+
 test.describe("Fuzzy search", () => {
   test("press 't', type query, see results, select one", async ({ page }) => {
     await page.goto("/");
