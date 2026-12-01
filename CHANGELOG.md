@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+
+## [v0.28.0] - 2026-12-01
+
 - [added] Grid view for folders: thumbnails of images and PDF first pages, live previews of HTML pages, and the start of notes and text files, so you can see what's in a folder at a glance. Switch with the list/grid buttons at the right of the listing header or press `v`; the choice is remembered. PDF thumbnails need poppler (`pdftoppm`) installed
 
 
