@@ -48,6 +48,7 @@ Functional core, imperative shell:
 | `raw.go` | `scriptableType` (pure) and `sandboxWriter`, which sandboxes raw responses by their final Content-Type. |
 | `sharestore.go` | **Shell.** Share persistence and the signing secret. |
 | `gate.go` | **Shell.** Route assembly, sessions, password checks, share area, shares API. |
+| `agent.go` | Text view of share links for agents and scripts, Bearer passwords, `robots.txt`. |
 | `pages.go` | Server-rendered login / share-password / error pages and `renderIndex` (injects `var RV = {...}` into the SPA). |
 | `static/index.html` | Reads `RV.base` / `RV.mode` / `RV.file`; prefixes every API, raw, websocket and page URL with `RV.base`; owner-only UI hidden unless `RV.mode === "owner"`. |
 
@@ -109,6 +110,45 @@ Trade-off: a one-click link is a bearer link, like a share without a
 password, minus the log and preview leaks. Anyone it's forwarded to gets in.
 Send link and password over different channels when that matters. The
 browser's own history may still record the URL as it was typed or clicked.
+
+### Agents and scripts
+
+People increasingly hand a share link to an AI agent ("summarise this").
+Most agents fetch over plain HTTP without running JavaScript, so the SPA
+shell (285 KB of app, no content) and the `#k=` link (the fragment is never
+sent) gave them nothing. `agent.go` serves them the same share URLs as text.
+
+- **Detection.** A GET/HEAD page request without `Sec-Fetch-Dest` (every
+  current browser sends it on navigations; HTTP clients don't), or with
+  `Accept: text/markdown`, is an agent request. API, `_raw` and `ws` paths
+  are unchanged. Side effect: Safari before 16.4 sends no `Sec-Fetch-Dest`
+  and gets the text view too.
+- **What they get.** A file: its raw contents, text as `text/markdown`
+  (`.md`) or `text/plain` (everything else, including HTML and SVG, so a
+  browser that lands here runs nothing); binary files go through the
+  sandboxed raw route. A folder: a markdown list of its visible files (same
+  scope rules: dot-paths hidden, ≤5000 entries) with absolute URLs and
+  sizes, prefixed by one line saying each link returns raw contents.
+- **Passwords.** `Authorization: Bearer <password>` on any share path
+  (pages and API), checked through the same rate limiters as the form
+  (`passwordAttempt`), on every request; no cookie is set, so nothing about
+  the agent outlives its requests. Failures are plain text with
+  `Retry-After` on 429. Bcrypt per request is bounded by the 4-check cap.
+  The password never goes in a URL; the `?k=` alternative was rejected
+  because it would put passwords in Cloudflare and proxy logs.
+- **Discovery is in the responses.** A locked agent request gets 401,
+  `WWW-Authenticate: Bearer`, and instructions: send the header, and if the
+  link you were given ends in `#k=<value>`, that (URL-decoded) is the
+  password, so one-click links work for agents with nothing leaking. The
+  browser prompt carries the same note in a visually hidden, `aria-hidden`
+  paragraph, for agents that send browser headers but read the page text;
+  the share SPA shell has a `<noscript>` note and
+  `<link rel="alternate" type="text/markdown">`. No `llms.txt`: nobody
+  fetches it before following a link, and it couldn't name secret share
+  URLs anyway.
+- **robots.txt** (password mode): `Allow: /s/`, `Disallow: /`, so fetchers
+  that check it before following a user's link (instead of reading the login
+  page it used to redirect to) proceed.
 
 ### Scopes
 
@@ -270,6 +310,11 @@ Every confirmed finding is fixed and has a regression test.
   (`newAuthEnv`): gate, login, CSRF, rate limits, expiry, other-instance
   cookies, password change, shares API, every share-visit path, `/_raw/`.
 - `raw_test.go`: which content types are sandboxed.
+- `agent_test.go`: agent detection, text view of file and folder shares
+  (followable links, dotfiles, HTML as text, binary via raw), Bearer
+  passwords (instructions when locked, API, rate limit), prompt note,
+  `robots.txt`. The `authEnv` client sends `Sec-Fetch-Dest: empty` by
+  default to act like a browser.
 - `hardening2_test.go` `TestSharePrompt_ReadsKeyFromFragment`: only the share
   prompt (and not its error page or the owner login) auto-submits `#k=`.
 - `tests/sharing.spec.ts`: one-click link (unlock, key stripped from the URL,

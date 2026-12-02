@@ -21,7 +21,7 @@
 - `main.go` — HTTP server, API handlers, WebSocket hub, file watcher.
 - `main_test.go` — tests using `httptest`.
 - `scope.go` — the per-request scope every handler resolves paths through (whole root for the owner, the shared item for share visitors). Use `scopeOf(r).resolve(path)`, never `rootDir` directly, in handlers.
-- `auth.go` — pure core for login and sharing (tokens, credentials, rate limiter, share ids); `gate.go` — routing, sessions, shares API; `pages.go` — server-rendered login/prompt pages; `sharestore.go` — share and secret persistence (cross-process safe).
+- `auth.go` — pure core for login and sharing (tokens, credentials, rate limiter, share ids); `gate.go` — routing, sessions, shares API; `pages.go` — server-rendered login/prompt pages; `agent.go` — text view of share links for agents and scripts (no `Sec-Fetch-Dest` → text, `Authorization: Bearer` for password shares); `sharestore.go` — share and secret persistence (cross-process safe).
 - Password mode tests: `newAuthEnv(t)` in `gate_test.go` serves a copy of testdata with a password, an injectable clock and a temp config dir.
 - Login/sharing design, security model and the rules for adding endpoints: `docs/design/public-access-and-sharing.md`. Read it before touching routing, scopes, sessions or raw file serving.
 - Folder grid view and `/api/thumb` (thumbnails, previews, cache): `docs/design/folder-grid-view.md`.

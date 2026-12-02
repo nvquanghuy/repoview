@@ -118,6 +118,7 @@ cloudflared tunnel --url http://localhost:7777   # or a named tunnel with your h
 - You sign in at `/login`; the session lasts 30 days. Use `REPOVIEW_PASSWORD_HASH` with a bcrypt hash instead of a plaintext password if you prefer (`htpasswd -nbBC 12 "" 'pw' | cut -d: -f2`). Changing the password signs every session out.
 - **Share** (on any file or folder, including the root) creates a link like `/s/quarterly-report-k3J9xQ…` with an optional password (a random one is suggested) and an expiry (1 hour to 30 days, a custom number of hours/days, or never). Copy the password when you create the share; it's stored hashed and can't be shown again. For password shares the dialog also gives a **one-click link** (`/s/…#k=<password>`) that opens without typing; browsers never send the part after `#` to the server, and the page removes it from the address bar. Anyone with that link can view, so for sensitive shares use **Copy link + password** or send them separately.
 - People with the link see the normal viewer, limited to the shared file or folder: tree, search, backlinks, raw files and live reload all stay inside it, and dotfiles (`.env`, `.git/`) and symlinks pointing outside are hidden. "Open in editor" and share management are owner-only.
+- **AI agents and scripts** can read share links too. A request without browser headers (curl, an agent's fetch tool) gets the content as text from the same URL: a file's raw contents, or a markdown list of a folder's files with links to each. For a password share they send `Authorization: Bearer <password>` on each request; a locked link tells them so, and that an agent handed a one-click link can take the password from its `#k=` part. Agents that drive a real browser use the normal viewer.
 - The shared-links button in the header lists your links and revokes them; revoking or expiry cuts off access immediately.
 - Five password attempts from one IP (an IPv6 /64 counts as one) without a success lock that IP out of that login (owner, or a given share) for 15 minutes. Each login also accepts at most 50 attempts per 15 minutes from all IPs together. Browsers you have signed in with before are exempt from that cap, so an attack can only block sign-ins from new browsers; existing sessions keep working.
 - Signing out clears the cookie on that device. To end every session (e.g. a lost laptop), change the password.
@@ -176,6 +177,7 @@ main.go              # Server, API handlers, WebSocket hub, file watchers
 scope.go             # Per-request path scope (owner root or shared item)
 auth.go              # Login/sharing core: tokens, credentials, rate limiter, share ids
 gate.go, pages.go    # Routing, sessions, shares API, login and share-password pages
+agent.go             # Text view of share links for AI agents and scripts
 sharestore.go        # Share and secret persistence
 static/index.html    # Single-page frontend (embedded at build time)
 static/index_test.html # Frontend test harness

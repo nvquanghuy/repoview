@@ -172,6 +172,7 @@ func (s *server) handler() http.Handler {
 	public.HandleFunc("/login", s.handleLogin)
 	public.HandleFunc("/logout", s.handleLogout)
 	public.HandleFunc("/s/", s.handleShareArea)
+	public.HandleFunc("/robots.txt", handleRobots)
 	public.HandleFunc(previewPrefix, s.handleOwnerPreview)
 	public.Handle(pwaIconPrefix, app) // icons are harmless and fetched without cookies
 	public.Handle("/", s.requireOwner(s.withRootScope(s.withOwnerPreview(app))))
@@ -345,12 +346,37 @@ func parseSmallForm(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// checkPassword runs a rate-limited password check for one login target
-// ("owner" or "share|<id>") and writes the failure response itself; it
-// returns true only on success. knownDevice skips the per-target ceiling (but
-// not the per-client limit), so an attack on the login can't lock the owner
-// out of browsers they've used before. The form must already be parsed.
+// checkPassword runs a rate-limited check of the form's password for one
+// login target and renders the failure page itself; it returns true only on
+// success. The form must already be parsed.
 func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, target string, knownDevice bool, check func(string) bool, page pageData) bool {
+	f := s.passwordAttempt(r, target, knownDevice, check, r.PostFormValue("password"))
+	if f == nil {
+		return true
+	}
+	if f.code != 0 {
+		if f.code == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(f.wait.Seconds()))))
+		}
+		page.Error = f.msg
+		renderPage(w, f.code, page)
+	}
+	return false
+}
+
+// passwordFailure describes a refused password attempt; code 0 means the
+// client went away and nothing should be written.
+type passwordFailure struct {
+	code int
+	msg  string
+	wait time.Duration
+}
+
+// passwordAttempt runs a rate-limited password check for one login target
+// ("owner" or "share|<id>"); nil means success. knownDevice skips the
+// per-target ceiling (but not the per-client limit), so an attack on the
+// login can't lock the owner out of browsers they've used before.
+func (s *server) passwordAttempt(r *http.Request, target string, knownDevice bool, check func(string) bool, pw string) *passwordFailure {
 	now := s.now()
 	wait, ok := time.Duration(0), true
 	if !knownDevice {
@@ -360,28 +386,27 @@ func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, target st
 		wait, ok = s.clientLimiter(target).attempt(rateKey(clientIP(r)), now)
 	}
 	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		page.Error = fmt.Sprintf("Too many attempts. Try again in %d minutes.", int(math.Ceil(wait.Minutes())))
-		renderPage(w, http.StatusTooManyRequests, page)
-		return false
+		return &passwordFailure{
+			code: http.StatusTooManyRequests,
+			msg:  fmt.Sprintf("Too many attempts. Try again in %d minutes.", int(math.Ceil(wait.Minutes()))),
+			wait: wait,
+		}
 	}
 	select {
 	case s.checks <- struct{}{}:
 	case <-r.Context().Done():
-		return false
+		return &passwordFailure{}
 	}
-	good := check(r.PostFormValue("password"))
+	good := check(pw)
 	<-s.checks
 	if !good {
-		page.Error = "Incorrect password."
-		renderPage(w, http.StatusUnauthorized, page)
-		return false
+		return &passwordFailure{code: http.StatusUnauthorized, msg: "Incorrect password."}
 	}
 	s.clientLimiter(target).succeed(rateKey(clientIP(r)))
 	if !knownDevice {
 		s.targets.succeed(target)
 	}
-	return true
+	return nil
 }
 
 // knownDevice: this browser has signed in as owner before.
@@ -482,9 +507,25 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !(sh.PasswordHash == "" || s.ownerSession(r) || s.shareSession(r, sh)) {
-		if isAPIPath("/" + sub) {
-			http.Error(w, "password required", http.StatusUnauthorized)
+	agent := agentRequest(r) && sub != "ws" && !isAPIPath("/"+sub)
+	unlocked := sh.PasswordHash == "" || s.ownerSession(r) || s.shareSession(r, sh)
+	// Agents and scripts send the password with every request (agent.go).
+	pw, bearer := bearerPassword(r)
+	if !unlocked && bearer {
+		if f := s.passwordAttempt(r, "share|"+sh.ID, false, sh.checkPassword, pw); f != nil {
+			if f.code == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(f.wait.Seconds()))))
+			}
+			if f.code != 0 {
+				writeText(w, f.code, f.msg+"\n")
+			}
+			return
+		}
+		unlocked = true
+	}
+	if !unlocked {
+		if agent || isAPIPath("/"+sub) {
+			writeLocked(w, r, base)
 			return
 		}
 		renderPage(w, http.StatusOK, sharePromptPage(base))
@@ -503,6 +544,8 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	index := s.serveIndex(name, cfg)
 	r2 := r.Clone(withPreview(withScope(r.Context(), sc), s.previewMinter(base, sh.ID, sh.fingerprint())))
 	switch {
+	case agent:
+		serveAgentView(w, r2, sc, base, name, sub, bearer)
 	case sub == "ws":
 		s.serveWS(w, r2, func() bool { return s.shareStillValid(sh.ID) })
 	case isAPIPath("/" + sub):

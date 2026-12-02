@@ -127,7 +127,14 @@ func (e *authEnv) do(c *http.Client, method, path string, body io.Reader, hdr ma
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	// Behave like a browser (agent.go treats clients without Sec-Fetch-Dest
+	// as agents). Pass "Sec-Fetch-Dest": "" to make a request as an agent.
+	req.Header.Set("Sec-Fetch-Dest", "empty")
 	for k, v := range hdr {
+		if v == "" {
+			req.Header.Del(k)
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	r, err := c.Do(req)

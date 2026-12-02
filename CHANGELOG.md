@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [added] AI agents and scripts can read share links. Fetched without a browser (curl, an agent's fetch tool), a share link returns its content as text: a file's raw contents, or a markdown list of a folder's files with a link to each. Password shares accept the password as `Authorization: Bearer <password>`, and a locked link tells the agent how to send it, including taking it from a one-click link's `#k=` part. `robots.txt` now allows `/s/` so fetchers that check it follow share links
+
 
 ## [v0.28.0] - 2026-12-01
 

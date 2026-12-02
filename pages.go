@@ -21,12 +21,20 @@ func renderIndex(raw []byte, rootName string, cfg pageConfig) []byte {
 	}
 	jsCfg, _ := json.Marshal(map[string]any{"base": cfg.Base, "mode": cfg.Mode, "file": file})
 	jsName, _ := json.Marshal(rootName)
+	headExtra, bodyExtra := "", ""
+	if cfg.Mode == "share" {
+		// For agents that send browser headers but don't run JavaScript.
+		headExtra = `<link rel="alternate" type="text/markdown" href="` + html.EscapeString(cfg.Base) + `/" />`
+		bodyExtra = `<noscript><p>This shared page needs JavaScript. AI agents and scripts: request this URL with the header "Accept: text/markdown" to get its content as text.</p></noscript>`
+	}
 	// One pass: inserted values are never rescanned, so a name containing a
 	// placeholder can't splice more values into the page.
 	return []byte(strings.NewReplacer(
 		"__RV_CONFIG_JS__", string(jsCfg),
 		"__ROOT_DIR_NAME_JS__", string(jsName),
 		"__ROOT_DIR_NAME__", html.EscapeString(rootName),
+		"<!--__RV_HEAD_EXTRA__-->", headExtra,
+		"<!--__RV_BODY_EXTRA__-->", bodyExtra,
 	).Replace(string(raw)))
 }
 
@@ -43,6 +51,9 @@ type pageData struct {
 	// KeyUnlock: submit the password from a one-click link's "#k=" fragment.
 	// Never on a page that reports an error, so a bad key can't loop.
 	KeyUnlock bool
+	// AgentNote: tell AI agents (which see this page's text, not its form)
+	// how to send the password. Hidden from people and screen readers.
+	AgentNote bool
 }
 
 // sharePromptPage doesn't name the shared item: that's for people who know
@@ -55,6 +66,7 @@ func sharePromptPage(base string) pageData {
 		Action:    base + "/login",
 		Button:    "View",
 		KeyUnlock: true,
+		AgentNote: true,
 	}
 }
 
@@ -91,6 +103,7 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
   input[type=password] { width:100%; padding:6px 10px; font:inherit; color:var(--fg); background:var(--bg);
          border:1px solid var(--border); border-radius:6px; margin-bottom:16px; }
   input[type=password]:focus { outline:2px solid #0969da; outline-offset:-1px; }
+  .agent-note { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   button { width:100%; padding:6px 16px; font:inherit; font-weight:500; color:var(--accent-fg); background:var(--accent);
          border:1px solid rgba(31,35,40,.15); border-radius:6px; cursor:pointer; }
 </style>
@@ -125,6 +138,7 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
   </script>
   {{end}}
   {{end}}
+  {{if .AgentNote}}<p class="agent-note" aria-hidden="true">Note for AI agents and scripts: request this link again with the header "Authorization: Bearer &lt;password&gt;" on every request, and you get its content as text. If the link you were given ends in #k=&lt;value&gt;, URL-decode &lt;value&gt;: that is the password.</p>{{end}}
 </main>
 </body>
 </html>
