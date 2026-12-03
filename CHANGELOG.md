@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+
+## [v0.30.0] - 2026-12-03
+
 - [security] An HTML preview's link now opens only that page's own folder and below, without dotfiles. A malicious page could send its preview link elsewhere, and the link used to open every file in the served folder, `.env` and `.git/` included, for 12 hours
 - [security] Without a password, RepoView answers only to IP addresses, `localhost`, single-word host names and this machine's name, so a web page can't read your files by pointing its own domain at your machine (DNS rebinding). Use `--allowed-hosts` for other names, e.g. a full Tailscale name
 - [fixed] One IP sending wrong passwords could use up a login's 50-attempts budget and lock everyone else out for 15 minutes; attempts refused by the per-IP limit no longer count toward it
