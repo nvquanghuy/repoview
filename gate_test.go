@@ -890,7 +890,7 @@ func TestRenderIndex_InjectsConfig(t *testing.T) {
 	if strings.Contains(out, "</script>\"") || strings.Contains(out, "notes</script>") {
 		t.Fatalf("names must be escaped inside <script>: %s", out)
 	}
-	local := string(prepareIndexHTML(raw, "repo"))
+	local := string(renderIndex(raw, "repo", pageConfig{Mode: "local"}))
 	if !strings.Contains(local, `"mode":"local"`) || !strings.Contains(local, `"file":null`) {
 		t.Fatalf("local config: %s", local)
 	}

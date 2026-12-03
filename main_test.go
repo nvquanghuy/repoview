@@ -669,7 +669,6 @@ func TestWebSocket(t *testing.T) {
 	setRoot(t, "testdata")
 
 	h := newHub()
-	go h.run()
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -680,7 +679,7 @@ func TestWebSocket(t *testing.T) {
 	mux := http.NewServeMux()
 	sc := scope{root: rootDir} // captured now: later tests reassign rootDir
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		handleWS(w, r.WithContext(withScope(r.Context(), sc)), h, watcher)
+		handleWSScoped(w, r.WithContext(withScope(r.Context(), sc)), h, watcher, nil)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -713,7 +712,7 @@ func TestNotifyFile_ParentDirectoryWatch(t *testing.T) {
 	defer h.unregister(client)
 
 	// Notify about a file inside the watched directory (paths are forward-slash normalized)
-	h.notifyFile("subdir/nested.md")
+	h.notifyAbs(filepath.Join(rootDir, filepath.FromSlash("subdir/nested.md")))
 
 	// Should receive the notification
 	select {
@@ -743,7 +742,7 @@ func TestNotifyFile_RootWatch(t *testing.T) {
 	defer h.unregister(client)
 
 	// Notify about a file in the root
-	h.notifyFile("newfile.txt")
+	h.notifyAbs(filepath.Join(rootDir, filepath.FromSlash("newfile.txt")))
 
 	// Should receive the notification
 	select {
@@ -773,7 +772,7 @@ func TestNotifyFile_NestedDirectoryWatch(t *testing.T) {
 	defer h.unregister(client)
 
 	// Notify about a deeply nested file (paths are forward-slash normalized)
-	h.notifyFile("src/components/Button.tsx")
+	h.notifyAbs(filepath.Join(rootDir, filepath.FromSlash("src/components/Button.tsx")))
 
 	// Should receive the notification
 	select {
@@ -803,7 +802,7 @@ func TestNotifyFile_NoMatchingWatch(t *testing.T) {
 	defer h.unregister(client)
 
 	// Notify about a file in a different directory (paths are forward-slash normalized)
-	h.notifyFile("src/main.go")
+	h.notifyAbs(filepath.Join(rootDir, filepath.FromSlash("src/main.go")))
 
 	// Should NOT receive the notification
 	select {
@@ -857,7 +856,7 @@ func TestSPARoute_ServesIndexHTML(t *testing.T) {
 
 	sub, _ := fs.Sub(staticFiles, "static")
 	rawHTML, _ := fs.ReadFile(sub, "index.html")
-	expectedBody := string(prepareIndexHTML(rawHTML, filepath.Base(rootDir)))
+	expectedBody := string(renderIndex(rawHTML, filepath.Base(rootDir), pageConfig{Mode: "local"}))
 
 	for _, p := range paths {
 		resp, err := http.Get(srv.URL + p)
@@ -1230,7 +1229,7 @@ func TestSPARoute_EncodedPaths(t *testing.T) {
 
 	sub, _ := fs.Sub(staticFiles, "static")
 	rawHTML, _ := fs.ReadFile(sub, "index.html")
-	expectedBody := string(prepareIndexHTML(rawHTML, filepath.Base(rootDir)))
+	expectedBody := string(renderIndex(rawHTML, filepath.Base(rootDir), pageConfig{Mode: "local"}))
 
 	// URL-encoded paths that the browser would produce
 	paths := []string{

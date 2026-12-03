@@ -229,7 +229,7 @@ func TestSearch_CancelledContextStopsEarly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	// Must return promptly (not deadlock) and never return more than exist.
-	if res := searchFiles(ctx, listFiles(), []string{"term"}); len(res) > 2 {
+	if res := searchFilesIn(ctx, scope{root: rootDir}, []string{"term"}); len(res) > 2 {
 		t.Errorf("unexpected results %v", res)
 	}
 }
@@ -275,9 +275,9 @@ func TestListFilesGitNonASCII(t *testing.T) {
 		}
 	}
 	setRoot(t, dir)
-	got := listFiles()
+	got := listFilesIn(rootDir)
 	want := map[string]bool{"Tử vi/phong thủy.md": true, "plain.md": true}
 	if len(got) != 2 || !want[got[0]] || !want[got[1]] {
-		t.Fatalf("listFiles() = %q, want unquoted UTF-8 paths %v", got, names)
+		t.Fatalf("listFilesIn() = %q, want unquoted UTF-8 paths %v", got, names)
 	}
 }

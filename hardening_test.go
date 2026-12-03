@@ -196,12 +196,12 @@ func TestWebsocket_InputBounded(t *testing.T) {
 	conn.WriteJSON(map[string]string{"action": "watch", "path": "hello.md"})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if n := app.hub.maxWatched(); n == 1 {
+		if n := maxWatched(app.hub); n == 1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n := app.hub.maxWatched(); n != 1 {
+	if n := maxWatched(app.hub); n != 1 {
 		t.Fatalf("watched entries = %d, want only the existing path", n)
 	}
 }
@@ -228,4 +228,17 @@ func TestWebsocket_ConnectionCap(t *testing.T) {
 	if _, resp, err := websocket.DefaultDialer.Dial(wsURL, nil); err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("connection over the cap: err=%v resp=%v", err, resp)
 	}
+}
+
+// maxWatched is the largest watch list of any client.
+func maxWatched(h *hub) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for c := range h.clients {
+		c.mu.Lock()
+		n = max(n, len(c.watched))
+		c.mu.Unlock()
+	}
+	return n
 }

@@ -187,10 +187,6 @@ func findAvailablePort(host string, startPort, maxAttempts int) int {
 	return startPort + maxAttempts - 1
 }
 
-func prepareIndexHTML(raw []byte, rootName string) []byte {
-	return renderIndex(raw, rootName, pageConfig{Mode: "local"})
-}
-
 // safePath resolves a request path within rootDir and rejects traversal.
 func safePath(reqPath string) (string, error) {
 	return scope{root: rootDir}.resolve(reqPath)
@@ -820,11 +816,6 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(files)
 }
 
-// listFiles returns all file paths under rootDir (slash-separated, relative).
-func listFiles() []string {
-	return listFilesIn(rootDir)
-}
-
 // EditorInfo is returned by the /api/editors endpoint.
 type EditorInfo struct {
 	ID        string `json:"id"`
@@ -946,27 +937,10 @@ func newHub() *hub {
 	return &hub{clients: make(map[*wsClient]bool)}
 }
 
-func (h *hub) run() {
-	// Hub doesn't need a goroutine loop; broadcast is called directly.
-}
-
 func (h *hub) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.clients)
-}
-
-// maxWatched is the largest watch list of any client (for tests).
-func (h *hub) maxWatched() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	n := 0
-	for c := range h.clients {
-		c.mu.Lock()
-		n = max(n, len(c.watched))
-		c.mu.Unlock()
-	}
-	return n
 }
 
 func (h *hub) register(c *wsClient) {
@@ -982,17 +956,6 @@ func (h *hub) unregister(c *wsClient) {
 	close(c.send)
 }
 
-func (h *hub) broadcast(msg []byte) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for c := range h.clients {
-		select {
-		case c.send <- msg:
-		default:
-		}
-	}
-}
-
 // sweep disconnects clients whose share was revoked or expired.
 func (h *hub) sweep() {
 	h.mu.Lock()
@@ -1002,11 +965,6 @@ func (h *hub) sweep() {
 			c.conn.Close() // readPump then unregisters
 		}
 	}
-}
-
-// notifyFile sends a change notification for a path relative to rootDir.
-func (h *hub) notifyFile(relPath string) {
-	h.notifyAbs(filepath.Join(rootDir, filepath.FromSlash(relPath)))
 }
 
 // notifyAbs sends a change notification to clients watching a path or any
@@ -1067,10 +1025,6 @@ func (h *hub) notifyAbs(absPath string) {
 // connections from our own pages.
 var upgrader = websocket.Upgrader{
 	CheckOrigin: sameOrigin,
-}
-
-func handleWS(w http.ResponseWriter, r *http.Request, h *hub, watcher *fsnotify.Watcher) {
-	handleWSScoped(w, r, h, watcher, nil)
 }
 
 // Websocket limits: clients only send small watch/unwatch messages.

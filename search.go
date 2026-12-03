@@ -115,12 +115,6 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-// searchFiles scans files in parallel and returns ranked matches:
-// file-name matches first, then by number of matching lines, then by path.
-func searchFiles(ctx context.Context, files []string, terms []string) []SearchResult {
-	return searchFilesUnder(ctx, rootDir, files, terms)
-}
-
 // searchFilesIn searches every file visible in the scope.
 func searchFilesIn(ctx context.Context, sc scope, terms []string) []SearchResult {
 	if len(terms) == 0 {
@@ -129,6 +123,8 @@ func searchFilesIn(ctx context.Context, sc scope, terms []string) []SearchResult
 	return searchFilesUnder(ctx, sc.root, sc.files(), terms)
 }
 
+// searchFilesUnder scans files in parallel and returns ranked matches:
+// file-name matches first, then by number of matching lines, then by path.
 func searchFilesUnder(ctx context.Context, root string, files []string, terms []string) []SearchResult {
 	if len(terms) == 0 {
 		return nil

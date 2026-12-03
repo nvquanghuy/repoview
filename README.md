@@ -180,7 +180,6 @@ gate.go, pages.go    # Routing, sessions, shares API, login and share-password p
 agent.go             # Text view of share links for AI agents and scripts
 sharestore.go        # Share and secret persistence
 static/index.html    # Single-page frontend (embedded at build time)
-static/index_test.html # Frontend test harness
 main_test.go         # Backend unit and integration tests
 testdata/            # Sample files used by tests
 ```
