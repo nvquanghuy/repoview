@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+
+## [v0.29.1] - 2026-12-03
+
 - [changed] Text files up to 5 MB are now previewed (was 2 MB), so large single-file HTML pages and logs open in the viewer instead of offering only a download
 
 
