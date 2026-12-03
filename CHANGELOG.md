@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- [security] An HTML preview's link now opens only that page's own folder and below, without dotfiles. A malicious page could send its preview link elsewhere, and the link used to open every file in the served folder, `.env` and `.git/` included, for 12 hours
+- [security] Without a password, RepoView answers only to IP addresses, `localhost`, single-word host names and this machine's name, so a web page can't read your files by pointing its own domain at your machine (DNS rebinding). Use `--allowed-hosts` for other names, e.g. a full Tailscale name
+- [fixed] One IP sending wrong passwords could use up a login's 50-attempts budget and lock everyone else out for 15 minutes; attempts refused by the per-IP limit no longer count toward it
+- [fixed] Sharing a single file whose name starts with a dot (`.plan.md`) made a link that showed nothing
+- [fixed] Live reload of a path spelled with `./` or `//`, a live-reload connection cap that could be exceeded by simultaneous connections, files and folders missing from raw view and shares when serving `/`, and file names that aren't UTF-8 appearing in listings but failing to open (they're now left out)
+
 
 ## [v0.29.1] - 2026-12-03
 

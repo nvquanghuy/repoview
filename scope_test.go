@@ -39,6 +39,8 @@ func TestCheckRel(t *testing.T) {
 		{"only: root listing", ".", "doc.md", true, ".", true},
 		{"only: other file", "other.md", "doc.md", true, "", false},
 		{"only: traversal to file", "x/../doc.md", "doc.md", true, "doc.md", true},
+		{"only: a shared dotfile", ".plan.md", ".plan.md", true, ".plan.md", true},
+		{"only: other dotfile", ".env", ".plan.md", true, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

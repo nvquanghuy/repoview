@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // scope is the slice of the filesystem a request may see. The owner gets
@@ -18,7 +19,7 @@ import (
 // the boundary is enforced in one place.
 type scope struct {
 	root       string // absolute directory request paths are relative to
-	only       string // when set, the single file (slash path) visible in this scope
+	only       string // when set, the single file (a name in root) visible in this scope
 	restricted bool   // shares: hide dot-paths and refuse symlinks that escape root
 }
 
@@ -39,7 +40,9 @@ func checkRel(rel, only string, restricted bool) (string, bool) {
 	if cleaned == "" {
 		cleaned = "."
 	}
-	if restricted && cleaned != "." {
+	// The file a single-file share names is visible even if it is a dotfile:
+	// the owner chose it. Dot-paths are hidden from browsing, not from that.
+	if restricted && cleaned != "." && cleaned != only {
 		for _, seg := range strings.Split(cleaned, "/") {
 			if strings.HasPrefix(seg, ".") {
 				return "", false
@@ -99,7 +102,13 @@ func (s scope) realPathInside(abs string) bool {
 		}
 		return false
 	}
-	return real == realRoot || strings.HasPrefix(real, realRoot+string(os.PathSeparator))
+	return within(real, realRoot)
+}
+
+// within reports whether p is dir or lies below it (both cleaned, absolute).
+// A root that already ends in a separator ("/", `C:\`) isn't given another.
+func within(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(os.PathSeparator))+string(os.PathSeparator))
 }
 
 // visible reports whether a slash path relative to the scope root may be
@@ -111,8 +120,26 @@ func (s scope) visible(rel string) bool {
 
 // files returns every visible file path under the scope root (slash-separated,
 // relative). It uses `git ls-files` when the root is inside a git repo,
-// otherwise walks the tree skipping dotfiles and dot-directories.
+// otherwise walks the tree skipping dotfiles and dot-directories. Paths that
+// aren't valid UTF-8 are left out: JSON would turn them into names that don't
+// exist (see nameListable).
 func (s scope) files() []string {
+	all := s.allFiles()
+	out := all[:0]
+	for _, f := range all {
+		if nameListable(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// nameListable: file names travel to the browser as JSON strings, which
+// can't carry bytes that aren't UTF-8 (they become U+FFFD), so such a file
+// could be listed but never opened. Listings leave them out.
+func nameListable(name string) bool { return utf8.ValidString(name) }
+
+func (s scope) allFiles() []string {
 	if s.only != "" {
 		if s.visible(s.only) {
 			return []string{s.only}

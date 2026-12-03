@@ -60,6 +60,7 @@ type claims struct {
 	Share string `json:"s,omitempty"`
 	FP    string `json:"f"`
 	Exp   int64  `json:"e"`
+	Dir   string `json:"d,omitempty"` // preview tokens: the folder (scope-relative) they open
 }
 
 var errBadToken = errors.New("invalid session")

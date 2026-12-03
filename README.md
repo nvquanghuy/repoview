@@ -68,6 +68,7 @@ repoview /path/to/dir       # serve a specific directory
 repoview --port 3000        # use a custom port
 repoview --host 0.0.0.0     # expose to the network (default: 127.0.0.1)
 repoview --no-browser       # don't auto-open the browser
+repoview --allowed-hosts notes.example.com  # answer to this name without a password
 repoview --version          # print version and exit
 repoview update             # download and install the latest version
 repoview update --check     # check for updates without installing
@@ -80,6 +81,7 @@ repoview update --check     # check for updates without installing
 | `--host` | `127.0.0.1` | Host/IP to bind to |
 | `--port` | `7777` | Port to serve on |
 | `--no-browser` | `false` | Don't auto-open the browser on startup |
+| `--allowed-hosts` | | Without a password, extra host names to answer to, comma-separated (`.example.com` allows its subdomains). IP addresses, `localhost` and single-word names like `myserver` always work |
 | `--version` | | Print version and exit |
 
 ### Updating
@@ -104,7 +106,9 @@ RepoView can be installed as a home-screen web app (PWA), so a server on another
 repoview --host "$(tailscale ip -4)" --no-browser ~/Dropbox/notes
 ```
 
-On the iPhone (with Tailscale connected), open `http://<tailscale-ip>:7777` in Safari, then tap **Share → Add to Home Screen**. It launches full-screen with its own icon, named after the folder.
+On the iPhone (with Tailscale connected), open `http://<tailscale-ip>:7777` (or the machine's short name, `http://myserver:7777`) in Safari, then tap **Share → Add to Home Screen**. It launches full-screen with its own icon, named after the folder.
+
+Without a password RepoView answers only to IP addresses, `localhost`, single-word names and this machine's hostname, so a web page can't reach it by pointing a domain of its own at your machine (DNS rebinding). To use a full name such as `myserver.tail1234.ts.net`, add `--allowed-hosts myserver.tail1234.ts.net` (or `.tail1234.ts.net` for every machine on the tailnet).
 
 ### Public access and sharing
 
@@ -117,10 +121,10 @@ cloudflared tunnel --url http://localhost:7777   # or a named tunnel with your h
 
 - You sign in at `/login`; the session lasts 30 days. Use `REPOVIEW_PASSWORD_HASH` with a bcrypt hash instead of a plaintext password if you prefer (`htpasswd -nbBC 12 "" 'pw' | cut -d: -f2`). Changing the password signs every session out.
 - **Share** (on any file or folder, including the root) creates a link like `/s/quarterly-report-k3J9xQ…` with an optional password (a random one is suggested) and an expiry (1 hour to 30 days, a custom number of hours/days, or never). Copy the password when you create the share; it's stored hashed and can't be shown again. For password shares the dialog also gives a **one-click link** (`/s/…#k=<password>`) that opens without typing; browsers never send the part after `#` to the server, and the page removes it from the address bar. Anyone with that link can view, so for sensitive shares use **Copy link + password** or send them separately.
-- People with the link see the normal viewer, limited to the shared file or folder: tree, search, backlinks, raw files and live reload all stay inside it, and dotfiles (`.env`, `.git/`) and symlinks pointing outside are hidden. "Open in editor" and share management are owner-only.
+- People with the link see the normal viewer, limited to the shared file or folder: tree, search, backlinks, raw files and live reload all stay inside it, and dotfiles (`.env`, `.git/`) and symlinks pointing outside are hidden (a single file you share is shown even if its name starts with a dot). "Open in editor" and share management are owner-only.
 - **AI agents and scripts** can read share links too. A request without browser headers (curl, an agent's fetch tool) gets the content as text from the same URL: a file's raw contents, or a markdown list of a folder's files with links to each. For a password share they send `Authorization: Bearer <password>` on each request; a locked link tells them so, and that an agent handed a one-click link can take the password from its `#k=` part. Agents that drive a real browser use the normal viewer.
 - The shared-links button in the header lists your links and revokes them; revoking or expiry cuts off access immediately.
-- Five password attempts from one IP (an IPv6 /64 counts as one) without a success lock that IP out of that login (owner, or a given share) for 15 minutes. Each login also accepts at most 50 attempts per 15 minutes from all IPs together. Browsers you have signed in with before are exempt from that cap, so an attack can only block sign-ins from new browsers; existing sessions keep working.
+- Five password attempts from one IP (an IPv6 /64 counts as one) without a success lock that IP out of that login (owner, or a given share) for 15 minutes. Each login also accepts at most 50 attempts per 15 minutes from all IPs together; attempts refused by the per-IP limit don't count toward it, so one IP can't use it up. Browsers you have signed in with before are exempt from that cap, so an attack can only block sign-ins from new browsers; existing sessions keep working.
 - Signing out clears the cookie on that device. To end every session (e.g. a lost laptop), change the password.
 - RepoView trusts `Cf-Connecting-IP` and `X-Forwarded-Proto` only from a proxy on the same machine (cloudflared), and ignores `X-Forwarded-For`. Don't put a proxy on another machine in front of it.
 

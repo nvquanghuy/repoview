@@ -43,6 +43,9 @@ type serverConfig struct {
 	shares shareStore
 	now    func() time.Time
 	rand   io.Reader
+	// hosts: extra names this server may be reached by without a password
+	// (--allowed-hosts); see allowedHost.
+	hosts []string
 }
 
 type server struct {
@@ -164,7 +167,7 @@ func (s *server) handler() http.Handler {
 	app.HandleFunc("/", index)
 	if !s.authEnabled() {
 		// No login form to fake, so HTML may run full-tab ("Open original").
-		return localHeaders(s.withRootScope(allowTopLevelScripts(app)))
+		return localHeaders(requireKnownHost(s.hosts, s.withRootScope(allowTopLevelScripts(app))))
 	}
 	app.Handle("/api/shares", requireSameOrigin(http.HandlerFunc(s.handleShares)))
 
@@ -219,6 +222,57 @@ func allowTopLevelScripts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, withTopLevelScripts(r))
 	})
+}
+
+// requireKnownHost guards local mode (no password) against DNS rebinding: a
+// web page whose own domain is re-pointed at this machine reaches us with
+// that domain in Host, and its requests count as same-origin. Without a
+// password nothing else stands in its way, so only names that can't be such
+// a domain are accepted (see allowedHost). Password mode doesn't need this:
+// a rebound page gets no cookies, so it sees only the login page and links.
+func requireKnownHost(extra []string, next http.Handler) http.Handler {
+	self, _ := os.Hostname()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHost(r.Host, self, extra) {
+			host := hostOnly(r.Host)
+			http.Error(w, fmt.Sprintf("RepoView doesn't answer to the name %q. If you meant to reach it by that name, start it with --allowed-hosts %s", host, host), http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func hostOnly(hostport string) string {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = strings.Trim(hostport, "[]")
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// allowedHost accepts IP addresses, localhost and *.localhost, single-label
+// names (a LAN or tailnet short name such as "fedora"; no one can register
+// one in public DNS), this machine's hostname and the extra names given (a
+// leading dot allows a domain's subdomains: ".ts.net").
+func allowedHost(hostport, self string, extra []string) bool {
+	host := hostOnly(hostport)
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		!strings.Contains(host, ".") || strings.EqualFold(host, strings.TrimSuffix(self, ".")) {
+		return true
+	}
+	for _, e := range extra {
+		e = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), ".")
+		if e == "" {
+			continue
+		}
+		if host == e || strings.HasPrefix(e, ".") && strings.HasSuffix(host, e) {
+			return true
+		}
+	}
+	return false
 }
 
 func localHeaders(next http.Handler) http.Handler {
@@ -378,12 +432,11 @@ type passwordFailure struct {
 // login can't lock the owner out of browsers they've used before.
 func (s *server) passwordAttempt(r *http.Request, target string, knownDevice bool, check func(string) bool, pw string) *passwordFailure {
 	now := s.now()
-	wait, ok := time.Duration(0), true
-	if !knownDevice {
+	// The client's own limit first: a client already refused must not use
+	// up the target's shared budget, or one address could lock everyone out.
+	wait, ok := s.clientLimiter(target).attempt(rateKey(clientIP(r)), now)
+	if ok && !knownDevice {
 		wait, ok = s.targets.attempt(target, now)
-	}
-	if ok {
-		wait, ok = s.clientLimiter(target).attempt(rateKey(clientIP(r)), now)
 	}
 	if !ok {
 		return &passwordFailure{
@@ -498,12 +551,13 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	// (sandboxed previews can't send cookies); see preview.go.
 	if rest, ok := strings.CutPrefix(sub, strings.TrimPrefix(previewPrefix, "/")); ok {
 		tok, rel, ok := splitPreview(rest)
-		if !ok || !s.checkPreviewToken(tok, sh.ID, sh.fingerprint()) {
+		dir, valid := s.checkPreviewToken(tok, sh.ID, sh.fingerprint())
+		if !ok || !valid {
 			http.Error(w, "preview link expired; reload the page", http.StatusUnauthorized)
 			return
 		}
 		if sc, ok := s.sharedScope(w, sh); ok {
-			servePreview(w, r, sc, rel)
+			servePreview(w, r, sc, dir, rel)
 		}
 		return
 	}

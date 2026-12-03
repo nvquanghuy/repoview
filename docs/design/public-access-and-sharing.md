@@ -156,12 +156,16 @@ sent) gave them nothing. `agent.go` serves them the same share URLs as text.
 |-|-------|--------------|------------|
 | root | served folder | shared folder | the file's folder |
 | `only` | – | – | the file |
-| dot-paths (`.env`, `.git/`) | visible | hidden | hidden |
+| dot-paths (`.env`, `.git/`) | visible | hidden | hidden (except the shared file itself) |
 | symlinks leaving the root | followed (raw: refused) | refused | refused |
 | `..` in a request | refused | refused | refused |
 
 The websocket hub sends each client paths relative to its own scope and
-drops events outside it.
+drops events outside it. Watches are stored by their cleaned path, the form
+notifications are matched in.
+
+Paths that aren't valid UTF-8 are left out of listings: JSON turns their
+bytes into U+FFFD, so they could be listed but never opened.
 
 ### Sessions
 
@@ -192,14 +196,22 @@ password shares. Instead, when login is on, `/api/file` returns a
 `/s/<ref>/_preview/<token>/…`), and relative URLs in the page resolve under
 the same token, so they need no cookies (`preview.go`).
 
-- The token is a signed `preview` claim bound to the instance and to the
-  owner's or the share's credential fingerprint, valid 12 hours. Changing
-  the owner password, revoking the share or its expiry kills it; it is never
-  accepted as a session, nor on another share or the owner area.
-- It grants read access to the same scope the viewer already had, through
-  the raw file route only.
+- The token is a signed `preview` claim bound to the instance, to the
+  owner's or the share's credential fingerprint and to the previewed file's
+  folder, valid 12 hours. Changing the owner password, revoking the share or
+  its expiry kills it; it is never accepted as a session, nor on another
+  share or the owner area.
+- It grants read access, through the raw file route only, to the previewed
+  file's folder and below, with share rules (no dot-paths, no symlinks
+  leaving the folder), within the scope the viewer already had.
 - Scriptable responses carry `connect-src 'none'`, so a malicious page's
-  scripts can't use the token in their own URL to read other files.
+  scripts can't read other files with the token. That doesn't stop the page
+  sending its own URL (token included) elsewhere: `<img>`, CSS and
+  navigation aren't covered, and navigation can't be blocked by CSP. So the
+  token is treated as leaked to the page's author, and the folder binding
+  limits what that gives them to files next to and below the page, which
+  its relative assets need anyway. Before this binding, a page anywhere in
+  the folder leaked access to the whole owner scope, dotfiles included.
 - Without a password there are no cookies to lose, so the preview loads from
   `/_raw/` directly.
 - "Open original" opens the same `previewURL` in a new tab. Opened top-level,
@@ -234,13 +246,14 @@ repo, downloaded docs, a synced `.git` directory), and resource exhaustion.
 | CSRF | State-changing requests (`POST /login`, `/logout`, share login, `/api/shares`, `/api/open`) require `Origin` matching `Host` (or `Sec-Fetch-Site: same-origin/none`); `Origin: null` is refused because sandboxed previews send it. |
 | Referrer-Policy `same-origin` | Share URLs never leak to other sites via `Referer`. Not `no-referrer`: that makes Chromium send `Origin: null` on our own form posts, which the CSRF check refuses. |
 | Websocket Origin check | Browsers attach cookies to cross-site websocket handshakes. |
+| Host check (local mode) | Without a password, a page whose own domain is re-pointed at this machine (DNS rebinding) would pass every Origin check, since its Origin and Host agree. Local mode answers only IP literals, `localhost`/`*.localhost`, single-label names, the machine's hostname and `--allowed-hosts` (`requireKnownHost`). Password mode doesn't need it: a rebound page carries no cookies. |
 | Raw content sandbox | `/_raw/` and `/api/raw` add a CSP sandbox to any response whose **final** type can run script (HTML, SVG, any XML/XSL), including files sniffed as HTML. In the preview iframe it is `sandbox allow-scripts` (opaque origin); opened as a top-level page (`Sec-Fetch-Dest: document`) it is plain `sandbox` (except through a preview capability URL or in local mode, see HTML previews), so a planted page can't draw a fake login form on our domain. A script-bearing file therefore never runs with the owner's cookies (otherwise it could create a passwordless share of everything). PDFs are left unsandboxed because viewers refuse to render in a sandbox. |
 | Untrusted content in the SPA | SVG previews use `<img>`, never inline markup. Mermaid sources are re-rendered from text (`textContent`), never `innerHTML`; `securityLevel: 'strict'`. goldmark autolinks with `javascript:`/`vbscript:`/`data:` URLs lose their link (`markdown_safety.go`; goldmark only filters `[text](url)` links), and the SPA strips such URLs from every rendered markdown and `.docx` link as a second layer, using `URL` parsing so `java\tscript:` is caught. Index placeholders are filled in one pass so names can't splice values into the injected config. Third-party scripts (mermaid, mammoth) are pinned to exact versions with SRI. |
 | Symlinked share roots | The shared item must resolve (after symlinks) inside the served root, at creation and on every visit, so a shared folder later replaced by a symlink (a pull, a sync) exposes nothing. |
 | No repository-configured commands | Share visitors never cause `git` to run (their file lists come from a walk). The owner's `git ls-files` runs with `core.fsmonitor=false`, `core.untrackedCache=false` and no system config, so a planted `.git/config` can't execute commands. |
 | Resource limits | `/api/file` renders text files of at most 5 MB (larger: metadata and a download; binary files over 5 MB are sniffed from their first 512 bytes and shown from `/api/raw`; a 20 MB source file took ~3.5 GB to highlight). At most 4 concurrent search/backlinks/JSONL scans. Websockets: 4 KB messages, only existing paths watched, ≤256 watches per client, ≤256 connections. Login forms ≤4 KB, read only after the origin check. HTTP server: 10 s header timeout, 2 min idle timeout, 64 KB headers. |
 | Caching | `Cache-Control: no-store` on everything except icons, so Cloudflare never caches private pages (it caches by file extension, and SPA URLs end in `.md`, `.pdf`, …). |
-| Rate limiting | Attempts are reserved *before* the bcrypt check (parallel guesses can't race past). Limits: 50 per login target (the owner login, or one share) across all clients, then 5 per client (IPv6 grouped by /64), both per 15 min; at most 4 concurrent bcrypt checks. Each target has its own per-client table, so flooding the owner login can't block share logins. Locked-out keys survive a flood of new keys. |
+| Rate limiting | Attempts are reserved *before* the bcrypt check (parallel guesses can't race past). Limits: 5 per client (IPv6 grouped by /64), checked first so a client it refuses can't spend the shared budget, then 50 per login target (the owner login, or one share) across all clients, both per 15-minute window (a window starts at a key's first attempt, so up to twice the limit can fall in a 15-minute span that straddles two windows); at most 4 concurrent bcrypt checks. Each target has its own per-client table, so flooding the owner login can't block share logins. Locked-out keys survive a flood of new keys. |
 | Known devices | A successful owner login also sets `rv_device_<instance>` (Path `/login`, 1 year; a signed "this browser signed in before", not a session). It skips the per-login ceiling, so someone hammering the owner login can block sign-ins only from browsers you haven't used before; existing sessions keep working either way. |
 | Proxy headers | `Cf-Connecting-IP` and `X-Forwarded-Proto` are trusted only from a loopback peer (cloudflared on the same machine). `X-Forwarded-For` is ignored: other local proxies pass client values through. |
 | Redirects | `next` must be a single-slash local path without backslashes or control characters (`/\t/evil.com` would become `//evil.com`). |
@@ -321,6 +334,17 @@ Every confirmed finding is fixed and has a regression test.
   wrong key falls back to the prompt), copy link + password.
 - `preview_test.go`: preview URLs for the owner and shares, relative assets
   without cookies, token scoping, password change, revocation, expiry.
+- `invariants_test.go`: properties the code relies on without stating them,
+  as fuzz targets (`checkRel`, `escapes`, slugs and share refs, `safeNext`
+  through `http.Redirect`, the injected page config) and model checks (token
+  kinds never cross, limiter schedules, hub close/send, and the share
+  boundary end to end: every endpoint asked about every path in many
+  spellings over a tree with dotfiles and symlinks). `go test -fuzz=FuzzX`
+  explores further.
+- `hardening3_test.go`: regressions for the counterexamples those found
+  (one client exhausting a login's budget, preview tokens opening the whole
+  root, DNS rebinding in local mode, dotfile single-file shares, `/` as root,
+  unclean watch paths, the websocket cap under concurrency, non-UTF-8 names).
 - `render_security_test.go`: autolink script URLs, single-pass placeholders,
   top-level raw sandbox, local-mode headers.
 - `hardening_test.go`, `hardening2_test.go`: symlinked share roots, git

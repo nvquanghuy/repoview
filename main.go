@@ -89,6 +89,7 @@ func main() {
 	port := flag.Int("port", 7777, "port to serve on")
 	noBrowser := flag.Bool("no-browser", false, "don't open browser on startup")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	allowedHosts := flag.String("allowed-hosts", "", "comma-separated extra host names to answer to without a password (\".example.com\" allows subdomains)")
 	flag.Parse()
 
 	// Check if port was explicitly set by the user
@@ -133,6 +134,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	cfg.hosts = append(strings.Split(*allowedHosts, ","), *host)
 	app := newServer(cfg)
 
 	watcher, err := fsnotify.NewWatcher()
@@ -215,6 +217,9 @@ func handleTree(w http.ResponseWriter, r *http.Request) {
 	result := make([]TreeEntry, 0, len(entries))
 	for _, e := range entries {
 		name := e.Name()
+		if !nameListable(name) {
+			continue
+		}
 		relPath, _ := filepath.Rel(sc.root, filepath.Join(dirPath, name))
 		relPath = filepath.ToSlash(relPath)
 		if (sc.restricted || sc.only != "") && !sc.visible(relPath) {
@@ -800,7 +805,7 @@ func realPathInRoot(rootPath, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if real != root && !strings.HasPrefix(real, root+string(os.PathSeparator)) {
+	if !within(real, root) {
 		return "", fmt.Errorf("path outside root")
 	}
 	return real, nil
@@ -912,8 +917,9 @@ func handleOpen(w http.ResponseWriter, r *http.Request) {
 // --- WebSocket hub and client ---
 
 type hub struct {
-	mu      sync.Mutex
-	clients map[*wsClient]bool
+	mu       sync.Mutex
+	clients  map[*wsClient]bool
+	reserved int // slots taken by handshakes still in progress
 }
 
 type wsClient struct {
@@ -937,16 +943,37 @@ func newHub() *hub {
 	return &hub{clients: make(map[*wsClient]bool)}
 }
 
-func (h *hub) count() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.clients)
-}
-
 func (h *hub) register(c *wsClient) {
 	h.mu.Lock()
 	h.clients[c] = true
 	h.mu.Unlock()
+}
+
+// reserve takes one of maxWSClients slots before a handshake, so concurrent
+// handshakes can't all pass a count taken before any of them registered.
+// The slot is handed to the client by registerReserved, or given back by
+// release.
+func (h *hub) reserve() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.clients)+h.reserved >= maxWSClients {
+		return false
+	}
+	h.reserved++
+	return true
+}
+
+func (h *hub) release() {
+	h.mu.Lock()
+	h.reserved--
+	h.mu.Unlock()
+}
+
+// registerReserved registers c in the slot reserve took. The slot is given
+// back after registering, so c is never counted zero times.
+func (h *hub) registerReserved(c *wsClient) {
+	h.register(c)
+	h.release()
 }
 
 func (h *hub) unregister(c *wsClient) {
@@ -1037,12 +1064,13 @@ const (
 // handleWSScoped upgrades the connection; the client may only watch paths
 // inside the request's scope.
 func handleWSScoped(w http.ResponseWriter, r *http.Request, h *hub, watcher *fsnotify.Watcher, alive func() bool) {
-	if h.count() >= maxWSClients {
+	if !h.reserve() {
 		http.Error(w, "too many live-reload connections", http.StatusServiceUnavailable)
 		return
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		h.release()
 		return
 	}
 
@@ -1054,7 +1082,7 @@ func handleWSScoped(w http.ResponseWriter, r *http.Request, h *hub, watcher *fsn
 		scope:   scopeOf(r),
 		alive:   alive,
 	}
-	h.register(client)
+	h.registerReserved(client)
 
 	go client.writePump()
 	go client.readPump(watcher)
@@ -1079,24 +1107,28 @@ func (c *wsClient) readPump(watcher *fsnotify.Watcher) {
 			continue
 		}
 
-		absPath, err := c.scopeOrRoot().resolve(req.Path)
+		sc := c.scopeOrRoot()
+		absPath, err := sc.resolve(req.Path)
 		if err != nil {
 			continue
 		}
+		// Watches are keyed by the clean path notifyAbs compares against, so
+		// "./a.md" and "a.md" are one watch.
+		key, _ := checkRel(req.Path, sc.only, sc.restricted)
 
 		c.mu.Lock()
 		switch req.Action {
 		case "watch":
 			// Only existing paths, and a bounded number of them.
-			if _, err := os.Stat(absPath); err != nil || (!c.watched[req.Path] && len(c.watched) >= maxWatchesPerClient) {
+			if _, err := os.Stat(absPath); err != nil || (!c.watched[key] && len(c.watched) >= maxWatchesPerClient) {
 				break
 			}
-			c.watched[req.Path] = true
+			c.watched[key] = true
 			if watcher != nil {
 				_ = watcher.Add(absPath)
 			}
 		case "unwatch":
-			delete(c.watched, req.Path)
+			delete(c.watched, key)
 			// Don't remove from fsnotify—other clients may watch it.
 		}
 		c.mu.Unlock()
