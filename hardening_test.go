@@ -130,6 +130,23 @@ func TestHandleFile_LargeFileReturnsMetadataOnly(t *testing.T) {
 	}
 }
 
+// A 4 MB HTML file (e.g. a bundled single-page app) is still rendered.
+func TestHandleFile_FourMBTextRendered(t *testing.T) {
+	dir := t.TempDir()
+	page := "<!DOCTYPE html><html><body>" + strings.Repeat("<p>hello</p>\n", (4<<20)/13) + "</body></html>"
+	os.WriteFile(filepath.Join(dir, "app.html"), []byte(page), 0o644)
+	r := httptest.NewRequest("GET", "/api/file?path=app.html", nil).WithContext(withScope(context.Background(), scope{root: dir}))
+	w := httptest.NewRecorder()
+	handleFile(w, r)
+	var resp FileResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.IsTooLarge || !resp.IsHTML || resp.RawContent == "" {
+		t.Fatalf("4 MB html: tooLarge=%v html=%v rawLen=%d", resp.IsTooLarge, resp.IsHTML, len(resp.RawContent))
+	}
+}
+
 func TestHandleFile_LargeImagePreviewed(t *testing.T) {
 	dir := t.TempDir()
 	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0}, make([]byte, maxRenderSize+1)...)

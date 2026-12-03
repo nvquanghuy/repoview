@@ -1334,7 +1334,7 @@ func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, err
 
 // maxRenderSize: larger files are not read or rendered by /api/file (a 20 MB
 // source file took ~3.5 GB to highlight); the frontend offers a download.
-const maxRenderSize = 2 << 20
+const maxRenderSize = 5 << 20
 
 // newHTTPServer bounds slow or oversized requests. No write timeout: raw
 // downloads and websockets are long-lived by design.
