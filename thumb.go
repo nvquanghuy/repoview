@@ -37,9 +37,12 @@ import (
 )
 
 const (
-	thumbSize      = 480       // longest side, in pixels (2x a grid card)
-	thumbQuality   = 80        // JPEG quality
-	thumbMaxPixels = 120 << 20 // refuse to decode images above ~125 megapixels
+	thumbSize    = 480 // longest side, in pixels (2x a grid card)
+	thumbQuality = 80  // JPEG quality
+	// Go's decoders hold ~15 bytes per pixel for a progressive JPEG, and a
+	// grid view asks for many thumbnails at once: 120 MP peaked at 1.8 GB
+	// per image.
+	thumbMaxPixels = 40 << 20  // refuse to decode images above ~42 megapixels
 	thumbMaxBytes  = 200 << 20 // refuse source files above 200 MB
 	thumbVersion   = "1"       // bump to invalidate cached thumbnails
 	pdfTimeout     = 15 * time.Second

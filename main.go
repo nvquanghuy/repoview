@@ -420,21 +420,45 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 	isSVG := ext == ".svg"
 	isHTML := ext == ".html" || ext == ".htm"
 
-	var buf bytes.Buffer
-	switch {
-	case isMarkdown:
-		renderMarkdown(&buf, data)
-	case isCSV:
-		renderCSV(&buf, data)
-	case isHTML:
-		// HTML files render via /api/raw in an iframe; no server-side rendering needed.
-	default:
-		data = prettyPrint(data, ext)
-		renderCode(&buf, data, filepath.Base(filePath))
-	}
+	name := filepath.Base(filePath)
+	withRaw := isMarkdown || isSVG || isHTML
+	// Rendering untrusted content is bounded (render_limits.go): a few
+	// slots, a cache per file version, and plain text when it takes too long.
+	out := renderCache.render(r.Context(), renderKey(filePath, info, ext), func() renderResult {
+		var buf, rawBuf bytes.Buffer
+		switch {
+		case isMarkdown:
+			renderMarkdown(&buf, data)
+		case isCSV:
+			renderCSV(&buf, data)
+		case isHTML:
+			// HTML files render via /api/raw in an iframe; no server-side rendering needed.
+		default:
+			renderCode(&buf, prettyPrint(data, ext), name)
+		}
+		if withRaw {
+			if len(data) <= maxHighlightRaw {
+				renderCode(&rawBuf, data, name)
+			} else {
+				plainPre(&rawBuf, data)
+			}
+		}
+		return renderResult{content: buf.String(), raw: rawBuf.String()}
+	}, func() renderResult {
+		var buf bytes.Buffer
+		plainPre(&buf, data)
+		res := renderResult{raw: buf.String()}
+		if !isHTML {
+			res.content = res.raw
+		}
+		if !withRaw {
+			res.raw = ""
+		}
+		return res
+	})
 
 	resp := FileResponse{
-		Content:    buf.String(),
+		Content:    out.content,
 		Name:       filepath.Base(filePath),
 		Path:       reqPath,
 		IsMarkdown: isMarkdown,
@@ -443,14 +467,12 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 		IsHTML:     isHTML,
 	}
 
-	if isCSV {
+	if isCSV && len(data) <= maxRawCSV {
 		resp.RawCSV = string(data)
 	}
 
-	if isMarkdown || isSVG || isHTML {
-		var rawBuf bytes.Buffer
-		renderCode(&rawBuf, data, filepath.Base(filePath))
-		resp.RawContent = rawBuf.String()
+	if withRaw {
+		resp.RawContent = out.raw
 	}
 
 	if isSVG {
@@ -596,6 +618,10 @@ func renderFrontmatterValue(value string) string {
 
 // renderMarkdown converts markdown bytes to HTML using goldmark with GFM.
 func renderMarkdown(w io.Writer, data []byte) {
+	if hugeTable(data) {
+		plainPre(w, data) // see maxTableCells
+		return
+	}
 	pairs, body := parseFrontmatter(data)
 
 	if len(pairs) > 0 {
@@ -645,6 +671,14 @@ func renderCSV(w io.Writer, data []byte) {
 	if len(records) == 0 {
 		return
 	}
+	// A table thousands of columns wide is unreadable and was the costliest
+	// shape (one 5 MB row became a 145 MB response): show it as text.
+	for _, row := range records {
+		if len(row) > maxCSVColumns {
+			plainPre(w, data)
+			return
+		}
+	}
 
 	fmt.Fprint(w, "<table><thead><tr>")
 	for _, cell := range records[0] {
@@ -652,7 +686,12 @@ func renderCSV(w io.Writer, data []byte) {
 	}
 	fmt.Fprint(w, `<th class="csv-row-link-header"></th>`)
 	fmt.Fprint(w, "</tr></thead><tbody>")
-	for rowIdx, row := range records[1:] {
+	rows := records[1:]
+	truncated := len(rows) > maxCSVRows
+	if truncated {
+		rows = rows[:maxCSVRows]
+	}
+	for rowIdx, row := range rows {
 		fmt.Fprint(w, "<tr>")
 		for _, cell := range row {
 			fmt.Fprintf(w, "<td>%s</td>", html.EscapeString(cell))
@@ -661,6 +700,9 @@ func renderCSV(w io.Writer, data []byte) {
 		fmt.Fprint(w, "</tr>")
 	}
 	fmt.Fprint(w, "</tbody></table>")
+	if truncated {
+		fmt.Fprintf(w, `<p class="csv-truncated">Showing the first %d of %d rows. Use Raw or Download for the rest.</p>`, maxCSVRows, len(records)-1)
+	}
 }
 
 // renderCode syntax-highlights code using chroma and writes HTML to w.
@@ -680,13 +722,19 @@ func renderCode(w io.Writer, data []byte, filename string) {
 
 	iterator, err := lexer.Tokenise(nil, string(data))
 	if err != nil {
-		fmt.Fprintf(w, "<pre>%s</pre>", html.EscapeString(string(data)))
+		plainPre(w, data)
 		return
 	}
-	if err := formatter.Format(w, style, iterator); err != nil {
-		fmt.Fprintf(w, "<pre>%s</pre>", html.EscapeString(string(data)))
+	// Some lexers are quadratic on crafted input (minutes for 100 KB): past
+	// the budget, show the source unhighlighted.
+	expired := false
+	var out bytes.Buffer
+	capped := &capWriter{w: &out, max: maxHighlightOutput}
+	if err := formatter.Format(capped, style, budgetIterator(iterator, time.Now().Add(highlightBudget), &expired)); err != nil || expired {
+		plainPre(w, data)
 		return
 	}
+	out.WriteTo(w)
 }
 
 // prettyPrint re-formats JSON and YAML content with proper indentation.
@@ -694,17 +742,23 @@ func renderCode(w io.Writer, data []byte, filename string) {
 func prettyPrint(data []byte, ext string) []byte {
 	switch ext {
 	case ".json":
+		if !prettyOK(data) {
+			return data
+		}
 		var v any
 		if err := json.Unmarshal(data, &v); err == nil {
 			if pretty, err := json.MarshalIndent(v, "", "  "); err == nil {
-				return pretty
+				return prettyBounded(data, pretty)
 			}
 		}
 	case ".yaml", ".yml":
+		if !prettyOK(data) {
+			return data
+		}
 		var v any
 		if err := yaml.Unmarshal(data, &v); err == nil {
 			if pretty, err := yaml.Marshal(v); err == nil {
-				return pretty
+				return prettyBounded(data, pretty)
 			}
 		}
 	}
@@ -1426,6 +1480,7 @@ func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, err
 	var records []string
 	var parseErrors []string
 
+	pageBytes := 0
 	startIdx := (page - 1) * pageSize
 	endIdx := page * pageSize
 	currentIdx := 0
@@ -1440,9 +1495,16 @@ func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, err
 		}
 
 		if currentIdx >= startIdx && currentIdx < endIdx {
+			if pageBytes > maxJSONLPageBytes {
+				parseErrors = append(parseErrors, fmt.Sprintf("Page cut short at line %d: over %d MB", lineNum, maxJSONLPageBytes>>20))
+				break
+			}
+			pageBytes += len(line)
 			// Validate JSON.
 			var v interface{}
-			if err := json.Unmarshal([]byte(line), &v); err != nil {
+			if !prettyOK([]byte(line)) {
+				records = append(records, line) // too deep to re-indent safely
+			} else if err := json.Unmarshal([]byte(line), &v); err != nil {
 				parseErrors = append(parseErrors, fmt.Sprintf("Line %d: %s", lineNum, err.Error()))
 				// Include the malformed line with error marker.
 				records = append(records, line)
@@ -1452,7 +1514,7 @@ func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, err
 				if err != nil {
 					records = append(records, line)
 				} else {
-					records = append(records, string(prettyJSON))
+					records = append(records, string(prettyBounded([]byte(line), prettyJSON)))
 				}
 			}
 		}
@@ -1470,6 +1532,9 @@ func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, err
 
 	return records, parseErrors, nil
 }
+
+// maxJSONLPageBytes bounds one page of JSONL records (lines may be 10 MB).
+const maxJSONLPageBytes = 16 << 20
 
 // maxRenderSize: larger files are not read or rendered by /api/file (a 20 MB
 // source file took ~3.5 GB to highlight); the frontend offers a download.

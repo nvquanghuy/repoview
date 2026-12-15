@@ -2773,7 +2773,7 @@
             let currentPath = "";
             let currentFilePath = "";
             let expandedDirs = new Set();
-            let treeCache = {};
+            let treeCache = Object.create(null); // keyed by paths: "constructor" must miss
             let allFiles = null;
             let wikiLinkIndex = null;
             let searchIdx = 0;
@@ -2804,7 +2804,7 @@
                     var res = await rvFetch(RV.base + "/api/tree?path=.");
                     if (res.ok) {
                         hideConnectionError();
-                        treeCache = {};
+                        treeCache = Object.create(null);
                         allFiles = null;
                         wikiLinkIndex = null;
                         await refreshTree();
@@ -3818,7 +3818,9 @@
                 if (wikiLinkIndex && allFiles) return wikiLinkIndex;
                 if (!allFiles) return null;
 
-                wikiLinkIndex = {};
+                // No prototype: a note named "constructor.md" or "__proto__.md"
+                // must not hit Object.prototype.
+                wikiLinkIndex = Object.create(null);
                 allFiles.forEach(function(path) {
                     var basename = path.split('/').pop();
                     var nameNoExt = basename.replace(/\.md$/i, '');

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -48,10 +49,15 @@ var (
 type wikiResolver struct {
 	files  map[string]bool
 	byName map[string][]string // lower-cased basename and basename-without-.md
+	// memo: a note linking the same target thousands of times, in a vault
+	// with thousands of same-named notes, made each link scan them all.
+	// Shared by the parallel scan of all notes, hence the lock.
+	memoMu sync.Mutex
+	memo   map[[2]string]string
 }
 
 func newWikiResolver(files []string) *wikiResolver {
-	r := &wikiResolver{files: map[string]bool{}, byName: map[string][]string{}}
+	r := &wikiResolver{files: map[string]bool{}, byName: map[string][]string{}, memo: map[[2]string]string{}}
 	for _, f := range files {
 		r.files[f] = true
 		base := strings.ToLower(path.Base(f))
@@ -68,6 +74,23 @@ func newWikiResolver(files []string) *wikiResolver {
 }
 
 func (r *wikiResolver) resolve(target, sourceDir string) string {
+	k := [2]string{target, sourceDir}
+	r.memoMu.Lock()
+	v, ok := r.memo[k]
+	r.memoMu.Unlock()
+	if ok {
+		return v
+	}
+	v = r.resolveUncached(target, sourceDir)
+	r.memoMu.Lock()
+	if len(r.memo) < 100_000 {
+		r.memo[k] = v
+	}
+	r.memoMu.Unlock()
+	return v
+}
+
+func (r *wikiResolver) resolveUncached(target, sourceDir string) string {
 	t := strings.TrimSpace(target)
 	if t == "" {
 		return ""

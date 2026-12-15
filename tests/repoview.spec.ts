@@ -1225,6 +1225,26 @@ test.describe("Rendering safety", () => {
     expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
   });
 
+  test("note and folder names like 'constructor' don't hit Object.prototype", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#tree-container .tree-item").first()).toBeVisible();
+    const res = await page.evaluate(() => {
+      const w = window as any;
+      // eslint-disable-next-line no-eval
+      const ev = (s: string) => (0, eval)(s);
+      ev('allFiles = ["constructor.md", "notes/__proto__.md", "a.md"]; wikiLinkIndex = null;');
+      const idx = ev("buildWikiLinkIndex()");
+      return {
+        ctor: idx["constructor"],
+        proto: Object.getOwnPropertyDescriptor(idx, "__proto__")?.value,
+        tree: ev('treeCache["constructor"]') === undefined,
+      };
+    });
+    expect(res.ctor).toEqual(["constructor.md"]);
+    expect(res.proto).toEqual(["notes/__proto__.md"]);
+    expect(res.tree).toBe(true);
+  });
+
   test("ids in notes can't take over the app's own elements", async ({ page }) => {
     await serveMarkdown(
       page,
