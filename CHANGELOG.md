@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+
+## [v0.31.0] - 2026-12-15
+
 - [security] Opening a Word file (`.docx`) could run script with your session: a `.docx` can carry its own style map that turns its text into any HTML, such as `<img onerror=…>`, and a planted document could, for example, create a passwordless share of everything. Embedded style maps are now ignored and the converted document is reduced to plain document markup (headings, text formatting, lists, tables, links, inline pictures) before it's shown
 - [security] Built with Go 1.26.12, which fixes five vulnerabilities in `net/http` and `mime/multipart` (excess CPU and memory on crafted requests)
 - [security] A note's headings and ids can no longer take over the viewer's own controls: a heading such as `# Share password` silently changed the Share dialog's password and expiry. Ids in rendered notes and Word files now start with `user-content-` (as on GitHub); `#section` links work as before
