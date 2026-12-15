@@ -209,6 +209,20 @@ func handleTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A share's huge folder costs real work per entry; share links make it
+	// cheap to ask for, so restricted listings take a heavy slot.
+	var realRoot string
+	if sc.restricted {
+		if !acquireHeavy(w, r) {
+			return
+		}
+		defer releaseHeavy()
+		if realRoot, err = filepath.EvalSymlinks(sc.root); err != nil {
+			http.Error(w, "cannot read directory", http.StatusNotFound)
+			return
+		}
+	}
+
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		http.Error(w, "cannot read directory", http.StatusNotFound)
@@ -223,7 +237,7 @@ func handleTree(w http.ResponseWriter, r *http.Request) {
 		}
 		relPath, _ := filepath.Rel(sc.root, filepath.Join(dirPath, name))
 		relPath = filepath.ToSlash(relPath)
-		if (sc.restricted || sc.only != "") && !sc.visible(relPath) {
+		if (sc.restricted || sc.only != "") && !sc.visibleEntry(realRoot, dirPath, relPath, e) {
 			continue
 		}
 		ext := ""

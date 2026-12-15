@@ -138,6 +138,21 @@ func within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(os.PathSeparator))+string(os.PathSeparator))
 }
 
+// visibleEntry is visible() for an entry of a folder that already resolved
+// in this scope: only symlinks need their real path checked (the folder's
+// own real path was), which makes large listings cheap. realRoot is the
+// scope root's real path ("" unless restricted).
+func (s scope) visibleEntry(realRoot, dirAbs, rel string, e fs.DirEntry) bool {
+	cleaned, ok := checkRel(rel, s.only, s.restricted)
+	if !ok {
+		return false
+	}
+	if !s.restricted || e.Type()&fs.ModeSymlink == 0 {
+		return true
+	}
+	return s.realPathInside(realRoot, filepath.Join(dirAbs, e.Name()), cleaned)
+}
+
 // visible reports whether a slash path relative to the scope root may be
 // shown. Cheap check for listings; resolve() is the authoritative one.
 func (s scope) visible(rel string) bool {

@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Agent access to share links: AI agents and scripts fetch a share URL over
@@ -189,6 +190,17 @@ func writeAgentListing(w http.ResponseWriter, r *http.Request, sc scope, base, n
 }
 
 func mdEscape(s string) string {
+	// File names are untrusted and the listing is presented as RepoView's
+	// own text: a name with line breaks could add lines that read like the
+	// server's instructions (prompt injection). Line breaks, other control
+	// characters and bidi overrides become U+FFFD.
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' ||
+			(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') || r == '\u200e' || r == '\u200f' {
+			return '\ufffd'
+		}
+		return r
+	}, s)
 	return strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "*", `\*`, "_", `\_`, "`", "\\`").Replace(s)
 }
 
