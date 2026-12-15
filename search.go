@@ -23,6 +23,10 @@ const (
 	searchSnippetsPerFile = 3
 	searchSnippetMaxRunes = 160
 	searchMinQueryRunes   = 2
+	// Every term is matched against every file, so a query of thousands of
+	// terms costs thousands of scans; real queries have a handful.
+	searchMaxTerms      = 32
+	searchMaxQueryBytes = 1024
 )
 
 // SearchSnippet is one matching line within a file.
@@ -50,12 +54,16 @@ type SearchResponse struct {
 
 // parseSearchQuery splits a query into lower-cased terms. Double-quoted
 // phrases are kept together ("weekly review" matches that exact phrase).
+// At most searchMaxTerms terms from the first searchMaxQueryBytes bytes.
 func parseSearchQuery(q string) []string {
+	if len(q) > searchMaxQueryBytes {
+		q = strings.ToValidUTF8(q[:searchMaxQueryBytes], "")
+	}
 	var terms []string
 	seen := map[string]bool{}
 	add := func(t string) {
 		t = strings.ToLower(strings.TrimSpace(t))
-		if t != "" && !seen[t] {
+		if t != "" && !seen[t] && len(terms) < searchMaxTerms {
 			seen[t] = true
 			terms = append(terms, t)
 		}
@@ -155,7 +163,7 @@ func searchFile(root, rel string, terms []string) (res SearchResult, ok bool) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > searchMaxFileSize {
 		return res, false
 	}
-	data, err := os.ReadFile(abs)
+	data, err := readRegular(abs, searchMaxFileSize)
 	if err != nil || isBinaryContent(data) {
 		return res, false
 	}

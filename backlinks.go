@@ -242,7 +242,7 @@ func handleBacklinks(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !info.Mode().IsRegular() || info.Size() > searchMaxFileSize {
 			return Backlink{}, false
 		}
-		data, err := os.ReadFile(abs)
+		data, err := readRegular(abs, searchMaxFileSize)
 		if err != nil {
 			return Backlink{}, false
 		}

@@ -154,6 +154,12 @@ func TestBearer_CorrectPasswordIsRemembered(t *testing.T) {
 	if r := e.agentGet(sh.URL+"/", auth); r.code != 200 {
 		t.Fatalf("remembered password during the attack: %d", r.code)
 	}
+	// The cache is per client: another address guessing the right password
+	// during the lockout learns nothing (no free oracle).
+	other := map[string]string{"Authorization": "Bearer agent pw", "Cf-Connecting-IP": "203.0.113.50"}
+	if r := e.agentGet(sh.URL+"/", other); r.code != http.StatusTooManyRequests {
+		t.Fatalf("right password from another client during the lockout: %d, want 429", r.code)
+	}
 	e.advance(bearerCacheTTL + 1)
 	if r := e.agentGet(sh.URL+"/", auth); r.code != http.StatusTooManyRequests {
 		t.Fatalf("after the cache expired it is checked again: %d, want 429", r.code)
@@ -178,5 +184,23 @@ func TestClientIP_HeaderCanBeDisabled(t *testing.T) {
 	req.Header.Set("X-Real-IP", "198.51.100.4")
 	if got := clientIP(req); got != "198.51.100.4" {
 		t.Fatalf("custom header: %q", got)
+	}
+}
+
+// Encoded dot segments after a share ref don't redirect out of the share
+// area (the redirect target is cleaned).
+func TestShareArea_DotSegmentsNotRedirectedOut(t *testing.T) {
+	e := newAuthEnv(t)
+	owner := e.client()
+	e.login(owner)
+	sh := e.createShare(owner, "subdir", "", 0)
+	for _, p := range []string{"/s/" + sh.ID + "/..%2F..%2Fapi%2Ftree", "/s/" + sh.ID + "/a%2F..%2F..%2F..%2Flogin"} {
+		r := e.get(e.client(), p)
+		if loc := r.header.Get("Location"); loc != "" && !strings.HasPrefix(loc, "/s/") {
+			t.Errorf("%s redirected out of the share area to %s", p, loc)
+		}
+	}
+	if r := e.get(e.client(), sh.URL+"/nested.md/"); r.code == http.StatusNotFound {
+		t.Errorf("a trailing slash is not a dot segment: %d", r.code)
 	}
 }

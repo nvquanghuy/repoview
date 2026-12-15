@@ -304,7 +304,7 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, err := os.Stat(filePath)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() { // directories, FIFOs, devices
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
@@ -381,7 +381,7 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := os.ReadFile(filePath)
+	data, err := readRegular(filePath, maxRenderSize)
 	if err != nil {
 		http.Error(w, "cannot read file", http.StatusInternalServerError)
 		return
@@ -701,7 +701,7 @@ func prettyPrint(data []byte, ext string) []byte {
 // sniffBinary reads only the first 512 bytes of a file and reports whether it
 // is binary, with its detected MIME type.
 func sniffBinary(path string) (string, bool) {
-	f, err := os.Open(path)
+	f, _, err := openRegular(path)
 	if err != nil {
 		return "", false
 	}
@@ -778,17 +778,12 @@ func serveRawFile(w http.ResponseWriter, r *http.Request, rel string) {
 		return
 	}
 
-	f, err := os.Open(real)
+	f, info, err := openRegular(real)
 	if err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		http.Error(w, "file not found", http.StatusNotFound)
-		return
-	}
 	// ServeContent, not ServeFile: ServeFile redirects ".../index.html" to
 	// the directory, which would break previews of index.html files. The
 	// sandboxWriter sandboxes anything whose final type can run script.
@@ -814,6 +809,12 @@ func realPathInRoot(rootPath, p string) (string, error) {
 
 // handleFiles returns a flat list of all file paths for fuzzy search.
 func handleFiles(w http.ResponseWriter, r *http.Request) {
+	// A walk of a large folder costs seconds of CPU; share links make it
+	// cheap to ask for, so it takes a heavy slot like search.
+	if !acquireHeavy(w, r) {
+		return
+	}
+	defer releaseHeavy()
 	files := scopeOf(r).files()
 	if files == nil {
 		files = []string{}
@@ -923,16 +924,30 @@ type hub struct {
 	mu       sync.Mutex
 	clients  map[*wsClient]bool
 	reserved int // slots taken by handshakes still in progress
+	// Share connections, in total and per visitor address (reserved or
+	// registered): visitors can't take the slots the owner needs.
+	shares      int
+	sharesPerIP map[string]int
+	// watchRefs counts clients watching each absolute path, so the fsnotify
+	// watch is removed when the last one stops (inotify watches are a
+	// per-user resource shared with every other program). Its own lock:
+	// readPump holds c.mu while adding, and notifyAbs takes mu then c.mu.
+	watchMu   sync.Mutex
+	watchRefs map[string]int
 }
 
 type wsClient struct {
-	conn    *websocket.Conn
-	hub     *hub
-	send    chan []byte
-	watched map[string]bool // paths this client wants watched
-	mu      sync.Mutex
-	scope   scope       // what this client may watch; zero value = whole root
-	alive   func() bool // nil, or false once the client's share is gone
+	conn       *websocket.Conn
+	hub        *hub
+	send       chan []byte
+	watched    map[string]bool   // paths this client wants watched
+	watchedAbs map[string]string // watched key -> absolute path holding a watchRefs count
+	fsw        *fsnotify.Watcher
+	share      bool   // a share visitor's connection (counted in hub.shares)
+	ipKey      string // rate key of the share visitor's address
+	mu         sync.Mutex
+	scope      scope       // what this client may watch; zero value = whole root
+	alive      func() bool // nil, or false once the client's share is gone
 }
 
 func (c *wsClient) scopeOrRoot() scope {
@@ -943,7 +958,39 @@ func (c *wsClient) scopeOrRoot() scope {
 }
 
 func newHub() *hub {
-	return &hub{clients: make(map[*wsClient]bool)}
+	return &hub{clients: make(map[*wsClient]bool), sharesPerIP: map[string]int{}, watchRefs: map[string]int{}}
+}
+
+// addWatch starts (or shares) the fsnotify watch on abs. It refuses new
+// paths beyond maxWatchedPaths.
+func (h *hub) addWatch(w *fsnotify.Watcher, abs string) bool {
+	h.watchMu.Lock()
+	defer h.watchMu.Unlock()
+	if h.watchRefs[abs] == 0 {
+		if len(h.watchRefs) >= maxWatchedPaths {
+			return false
+		}
+		if w != nil && w.Add(abs) != nil {
+			return false
+		}
+	}
+	h.watchRefs[abs]++
+	return true
+}
+
+// dropWatch releases one client's interest in abs, removing the fsnotify
+// watch with the last one.
+func (h *hub) dropWatch(w *fsnotify.Watcher, abs string) {
+	h.watchMu.Lock()
+	defer h.watchMu.Unlock()
+	if n := h.watchRefs[abs] - 1; n > 0 {
+		h.watchRefs[abs] = n
+		return
+	}
+	delete(h.watchRefs, abs)
+	if w != nil {
+		_ = w.Remove(abs)
+	}
 }
 
 func (h *hub) register(c *wsClient) {
@@ -956,33 +1003,76 @@ func (h *hub) register(c *wsClient) {
 // handshakes can't all pass a count taken before any of them registered.
 // The slot is handed to the client by registerReserved, or given back by
 // release.
-func (h *hub) reserve() bool {
+//
+// Share connections (share true, ipKey the visitor's rate key) also count
+// against maxWSShareClients in total and maxWSPerShareIP per address, so
+// visitors with a link can't hold every slot and lock the owner's live
+// reload out.
+func (h *hub) reserve() bool { return h.reserveFor(false, "") }
+
+func (h *hub) reserveFor(share bool, ipKey string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.clients)+h.reserved >= maxWSClients {
 		return false
 	}
+	if share && (h.shares >= maxWSShareClients || h.sharesPerIP[ipKey] >= maxWSPerShareIP) {
+		return false
+	}
 	h.reserved++
+	if share {
+		h.shares++
+		h.sharesPerIP[ipKey]++
+	}
 	return true
 }
 
-func (h *hub) release() {
+// release gives back a reservation whose handshake failed.
+func (h *hub) release() { h.releaseFor(false, "") }
+
+func (h *hub) releaseFor(share bool, ipKey string) {
 	h.mu.Lock()
+	h.reserved--
+	h.dropShare(share, ipKey)
+	h.mu.Unlock()
+}
+
+// dropShare undoes a share connection's counts; h.mu must be held.
+func (h *hub) dropShare(share bool, ipKey string) {
+	if !share {
+		return
+	}
+	h.shares--
+	if h.sharesPerIP[ipKey]--; h.sharesPerIP[ipKey] <= 0 {
+		delete(h.sharesPerIP, ipKey)
+	}
+}
+
+// registerReserved registers c in the slot reserve took. The slot is given
+// back after registering, so c is never counted zero times. Share counts
+// stay with c until it unregisters.
+func (h *hub) registerReserved(c *wsClient) {
+	h.mu.Lock()
+	h.clients[c] = true
 	h.reserved--
 	h.mu.Unlock()
 }
 
-// registerReserved registers c in the slot reserve took. The slot is given
-// back after registering, so c is never counted zero times.
-func (h *hub) registerReserved(c *wsClient) {
-	h.register(c)
-	h.release()
-}
-
 func (h *hub) unregister(c *wsClient) {
 	h.mu.Lock()
+	_, registered := h.clients[c]
 	delete(h.clients, c)
+	if registered {
+		h.dropShare(c.share, c.ipKey)
+	}
 	h.mu.Unlock()
+	c.mu.Lock()
+	abs := c.watchedAbs
+	c.watchedAbs = nil
+	c.mu.Unlock()
+	for _, p := range abs {
+		h.dropWatch(c.fsw, p)
+	}
 	close(c.send)
 }
 
@@ -1060,30 +1150,46 @@ var upgrader = websocket.Upgrader{
 // Websocket limits: clients only send small watch/unwatch messages.
 const (
 	maxWSClients        = 256
+	maxWSShareClients   = 192 // the rest stay free for the owner
+	maxWSPerShareIP     = 16
 	maxWatchesPerClient = 256
+	maxWatchedPaths     = 4096 // distinct paths watched by all clients together
 	maxWSMessage        = 4096
+	// A client that answers no ping for wsPongWait is dropped, so dead
+	// connections don't hold slots forever.
+	wsPongWait   = 60 * time.Second
+	wsPingPeriod = 25 * time.Second
+	wsWriteWait  = 10 * time.Second
 )
 
 // handleWSScoped upgrades the connection; the client may only watch paths
 // inside the request's scope.
 func handleWSScoped(w http.ResponseWriter, r *http.Request, h *hub, watcher *fsnotify.Watcher, alive func() bool) {
-	if !h.reserve() {
+	share, ipKey := alive != nil, ""
+	if share {
+		ipKey = rateKey(clientIP(r))
+	}
+	if !h.reserveFor(share, ipKey) {
 		http.Error(w, "too many live-reload connections", http.StatusServiceUnavailable)
 		return
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		h.release()
+		h.releaseFor(share, ipKey)
 		return
 	}
 
 	client := &wsClient{
-		conn:    conn,
-		hub:     h,
-		send:    make(chan []byte, 64),
-		watched: make(map[string]bool),
-		scope:   scopeOf(r),
-		alive:   alive,
+		conn:       conn,
+		hub:        h,
+		send:       make(chan []byte, 64),
+		watched:    make(map[string]bool),
+		watchedAbs: make(map[string]string),
+		fsw:        watcher,
+		share:      share,
+		ipKey:      ipKey,
+		scope:      scopeOf(r),
+		alive:      alive,
 	}
 	h.registerReserved(client)
 
@@ -1097,6 +1203,10 @@ func (c *wsClient) readPump(watcher *fsnotify.Watcher) {
 		c.conn.Close()
 	}()
 	c.conn.SetReadLimit(maxWSMessage)
+	c.conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	c.conn.SetPongHandler(func(string) error {
+		return c.conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
 	for {
 		_, msg, err := c.conn.ReadMessage()
 		if err != nil {
@@ -1123,25 +1233,51 @@ func (c *wsClient) readPump(watcher *fsnotify.Watcher) {
 		switch req.Action {
 		case "watch":
 			// Only existing paths, and a bounded number of them.
-			if _, err := os.Stat(absPath); err != nil || (!c.watched[key] && len(c.watched) >= maxWatchesPerClient) {
+			if c.watched[key] {
+				break
+			}
+			if _, err := os.Stat(absPath); err != nil || len(c.watched) >= maxWatchesPerClient {
+				break
+			}
+			if !c.hub.addWatch(watcher, absPath) {
 				break
 			}
 			c.watched[key] = true
-			if watcher != nil {
-				_ = watcher.Add(absPath)
+			if c.watchedAbs != nil {
+				c.watchedAbs[key] = absPath
 			}
 		case "unwatch":
+			if abs, ok := c.watchedAbs[key]; ok {
+				delete(c.watchedAbs, key)
+				c.hub.dropWatch(watcher, abs)
+			}
 			delete(c.watched, key)
-			// Don't remove from fsnotify—other clients may watch it.
 		}
 		c.mu.Unlock()
 	}
 }
 
+// writePump is the connection's only writer: notifications and pings.
 func (c *wsClient) writePump() {
-	for msg := range c.send {
-		if c.conn.WriteMessage(websocket.TextMessage, msg) != nil {
-			break
+	ping := time.NewTicker(wsPingPeriod)
+	defer ping.Stop()
+	for {
+		select {
+		case msg, ok := <-c.send:
+			if !ok {
+				return
+			}
+			c.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if c.conn.WriteMessage(websocket.TextMessage, msg) != nil {
+				c.conn.Close() // readPump then unregisters
+				return
+			}
+		case <-ping.C:
+			c.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if c.conn.WriteMessage(websocket.PingMessage, nil) != nil {
+				c.conn.Close()
+				return
+			}
 		}
 	}
 }
@@ -1195,7 +1331,7 @@ func handleJSONL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, err := os.Stat(filePath)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
@@ -1235,7 +1371,7 @@ func handleJSONL(w http.ResponseWriter, r *http.Request) {
 
 // countJSONLLines efficiently counts lines in a file.
 func countJSONLLines(filePath string) (int64, error) {
-	file, err := os.Open(filePath)
+	file, _, err := openRegular(filePath)
 	if err != nil {
 		return 0, err
 	}
@@ -1263,7 +1399,7 @@ func countJSONLLines(filePath string) (int64, error) {
 
 // readJSONLPage reads a specific page of JSONL records.
 func readJSONLPage(filePath string, page, pageSize int) ([]string, []string, error) {
-	file, err := os.Open(filePath)
+	file, _, err := openRegular(filePath)
 	if err != nil {
 		return nil, nil, err
 	}

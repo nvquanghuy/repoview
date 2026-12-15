@@ -58,7 +58,7 @@ type server struct {
 	checks  chan struct{}       // semaphore for concurrent bcrypt checks
 
 	bearerMu sync.Mutex
-	bearers  map[string]bearerEntry // share id -> last accepted Bearer password
+	bearers  map[string]bearerEntry // share id|client -> last accepted Bearer password
 
 	validMu sync.Mutex
 	valid   map[string]validity // share id -> cached shareStillValid result
@@ -494,25 +494,42 @@ type bearerEntry struct {
 	exp time.Time
 }
 
-func (s *server) bearerSum(sh Share, pw string) []byte {
-	return mac(s.secret, "bearer\x00"+sh.ID+"\x00"+sh.fingerprint()+"\x00"+pw)
+// The cache is per share AND per client address: checked before the rate
+// limiter, a cache shared by all clients would answer every guess at no
+// cost, so anyone could test passwords freely once a real agent had used
+// the right one. Per client, it only spares bcrypt to an address that
+// already passed it.
+func bearerKey(sh Share, r *http.Request) string {
+	return sh.ID + "|" + rateKey(clientIP(r))
 }
 
-// bearerCached reports whether pw was recently accepted for this share
-// (with its current password: the fingerprint is part of the sum).
-func (s *server) bearerCached(sh Share, pw string) bool {
+func (s *server) bearerSum(key string, sh Share, pw string) []byte {
+	return mac(s.secret, "bearer\x00"+key+"\x00"+sh.fingerprint()+"\x00"+pw)
+}
+
+// bearerCached reports whether pw was recently accepted for this share from
+// this client (with its current password: the fingerprint is in the sum).
+func (s *server) bearerCached(r *http.Request, sh Share, pw string) bool {
+	key := bearerKey(sh, r)
 	s.bearerMu.Lock()
-	e, ok := s.bearers[sh.ID]
+	e, ok := s.bearers[key]
 	s.bearerMu.Unlock()
-	return ok && s.now().Before(e.exp) && hmac.Equal(e.sum, s.bearerSum(sh, pw))
+	return ok && s.now().Before(e.exp) && hmac.Equal(e.sum, s.bearerSum(key, sh, pw))
 }
 
-// cacheBearer remembers a correct password, one per share (bounded by the
-// number of shares).
-func (s *server) cacheBearer(sh Share, pw string) {
-	e := bearerEntry{sum: s.bearerSum(sh, pw), exp: s.now().Add(bearerCacheTTL)}
+// cacheBearer remembers a correct password for this client. Only successes
+// add entries; expired ones are dropped as new ones arrive.
+func (s *server) cacheBearer(r *http.Request, sh Share, pw string) {
+	key := bearerKey(sh, r)
+	now := s.now()
+	e := bearerEntry{sum: s.bearerSum(key, sh, pw), exp: now.Add(bearerCacheTTL)}
 	s.bearerMu.Lock()
-	s.bearers[sh.ID] = e
+	for k, old := range s.bearers {
+		if !now.Before(old.exp) {
+			delete(s.bearers, k)
+		}
+	}
+	s.bearers[key] = e
 	s.bearerMu.Unlock()
 }
 
@@ -582,6 +599,11 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	// slug as typed: "/s/%5C..%5Capi%5Cfile%3Fpath=x&-<id>/" would otherwise
 	// point the page's requests at other endpoints.
 	base := sh.URL()
+	if hasSlash && sub != "" && path.Clean("/"+sub) != "/"+strings.TrimSuffix(sub, "/") {
+		// "..%2F.." would otherwise redirect out of the share area.
+		http.NotFound(w, r)
+		return
+	}
 	if ref != sh.Ref() || !hasSlash {
 		target := base + "/" + escapePath(sub)
 		if r.URL.RawQuery != "" {
@@ -621,7 +643,7 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	unlocked := sh.PasswordHash == "" || s.ownerSession(r) || s.shareSession(r, sh)
 	// Agents and scripts send the password with every request (agent.go).
 	pw, bearer := bearerPassword(r)
-	if !unlocked && bearer && s.bearerCached(sh, pw) {
+	if !unlocked && bearer && s.bearerCached(r, sh, pw) {
 		unlocked = true
 	}
 	if !unlocked && bearer {
@@ -634,7 +656,7 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		s.cacheBearer(sh, pw)
+		s.cacheBearer(r, sh, pw)
 		unlocked = true
 	}
 	if !unlocked {

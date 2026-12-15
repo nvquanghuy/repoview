@@ -105,7 +105,7 @@ func handleThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := os.Stat(real)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
@@ -181,7 +181,7 @@ func cachedThumb(ctx context.Context, key, real, kind string) ([]byte, error) {
 // imageThumb decodes a JPEG, PNG or GIF and returns a scaled-down JPEG,
 // turned upright according to its EXIF orientation.
 func imageThumb(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, _, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}

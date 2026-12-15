@@ -119,11 +119,15 @@ func serveAgentView(w http.ResponseWriter, r *http.Request, sc scope, base, name
 		writeAgentListing(w, r, sc, base, name, rel, bearer)
 		return
 	}
+	if !info.Mode().IsRegular() {
+		notFound()
+		return
+	}
 	if _, binary := sniffBinary(abs); binary {
 		serveRawFile(w, r, rel) // its own content type, sandboxed if scriptable
 		return
 	}
-	f, err := os.Open(abs)
+	f, info, err := openRegular(abs)
 	if err != nil {
 		notFound()
 		return
@@ -154,8 +158,13 @@ func writeAgentListing(w http.ResponseWriter, r *http.Request, sc scope, base, n
 		b.WriteString(", including the Authorization header")
 	}
 	b.WriteString(".\n\n")
+	if !acquireHeavy(w, r) {
+		return
+	}
+	files := sc.files()
+	releaseHeavy()
 	n := 0
-	for _, f := range sc.files() {
+	for _, f := range files {
 		if !strings.HasPrefix(f, prefix) {
 			continue
 		}

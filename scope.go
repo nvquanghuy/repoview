@@ -85,28 +85,51 @@ func (s scope) resolve(rel string) (string, error) {
 		return "", errOutsideScope
 	}
 	abs := filepath.Join(s.root, filepath.FromSlash(cleaned))
-	if s.restricted && !s.realPathInside(abs) {
-		return "", errOutsideScope
+	if s.restricted {
+		realRoot, err := filepath.EvalSymlinks(s.root)
+		if err != nil || !s.realPathInside(realRoot, abs, cleaned) {
+			return "", errOutsideScope
+		}
 	}
 	return abs, nil
 }
 
-// realPathInside reports whether abs, after following symlinks, still lies
-// within the scope root. Paths that don't exist yet are judged by their
-// lexical location (they can't leak anything).
-func (s scope) realPathInside(abs string) bool {
-	realRoot, err := filepath.EvalSymlinks(s.root)
-	if err != nil {
-		return false
-	}
+// realPathInside reports whether abs (the scope path cleaned), after
+// following symlinks, still lies within the scope's real root and isn't a
+// dot-path there: a symlink "env -> .env" inside the share must not expose
+// what the name rule hides. The file a single-file share names is exempt,
+// as in checkRel. Paths that don't exist yet are judged by their lexical
+// location (they can't leak anything).
+func (s scope) realPathInside(realRoot, abs, cleaned string) bool {
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return true
-		}
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if !within(real, realRoot) {
 		return false
 	}
-	return within(real, realRoot)
+	if cleaned == s.only {
+		return true
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	if err != nil {
+		return false
+	}
+	return !hasDotSegment(filepath.ToSlash(rel))
+}
+
+// hasDotSegment: some segment of a slash path starts with "." ("." alone,
+// the root itself, doesn't count).
+func hasDotSegment(rel string) bool {
+	if rel == "." {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // within reports whether p is dir or lies below it (both cleaned, absolute).
@@ -155,14 +178,44 @@ func (s scope) allFiles() []string {
 	}
 	// Share visitors never make us run git: a repository's own config can
 	// make git execute commands (core.fsmonitor), and a walk is enough here.
-	all := walkFiles(s.root)
-	out := all[:0]
-	for _, f := range all {
-		if s.visible(f) {
-			out = append(out, f)
-		}
+	return s.restrictedFiles()
+}
+
+// restrictedFiles walks a share's folder. WalkDir doesn't follow symlinked
+// folders and skips dot-names, so only symlinks themselves need the
+// (costly) real-path check; everything else is visible by construction.
+// The root is resolved once, not per file.
+func (s scope) restrictedFiles() []string {
+	realRoot, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		return nil
 	}
-	return out
+	var files []string
+	filepath.WalkDir(s.root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") && p != s.root {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(s.root, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.Type()&fs.ModeSymlink != 0 && !s.realPathInside(realRoot, p, rel) {
+			return nil
+		}
+		files = append(files, rel)
+		return nil
+	})
+	return files
 }
 
 // listFilesIn lists files under root, preferring `git ls-files` (fast and
