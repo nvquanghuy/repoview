@@ -23,13 +23,42 @@ import (
 // ~/.config/repoview on Linux (the OS config dir elsewhere).
 func configDir() (string, error) {
 	if d := os.Getenv("REPOVIEW_CONFIG_DIR"); d != "" {
-		return d, nil
+		return filepath.Abs(d)
 	}
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(base, "repoview"), nil
+}
+
+// checkConfigOutsideRoot refuses a config dir inside the served folder: its
+// signing secret and share store (ids, password hashes) would be served to
+// the owner and to shares of that folder, and the secret forges sessions.
+// Both are compared after resolving symlinks (the config dir may not exist
+// yet: its nearest existing ancestor is resolved instead).
+func checkConfigOutsideRoot(dir, root string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = filepath.Clean(root) // the server will fail on it anyway
+	}
+	d, rest := filepath.Clean(dir), ""
+	for {
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = filepath.Join(real, rest)
+			break
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		rest = filepath.Join(filepath.Base(d), rest)
+		d = parent
+	}
+	if within(d, realRoot) {
+		return fmt.Errorf("the config dir %s is inside the served folder %s, which would serve its secrets; set REPOVIEW_CONFIG_DIR to a folder outside it", dir, root)
+	}
+	return nil
 }
 
 type shareStore interface {

@@ -20,10 +20,12 @@ import (
 )
 
 const (
-	repoOwner     = "nvquanghuy"
-	repoName      = "repoview"
-	releasesURL   = "https://api.github.com/repos/nvquanghuy/repoview/releases/latest"
-	checkInterval = 24 * time.Hour
+	repoOwner   = "nvquanghuy"
+	repoName    = "repoview"
+	releasesURL = "https://api.github.com/repos/nvquanghuy/repoview/releases/latest"
+	// Release assets must come from this repository's releases.
+	releaseDownloadPrefix = "https://github.com/nvquanghuy/repoview/releases/download/"
+	checkInterval         = 24 * time.Hour
 )
 
 // Release represents a GitHub release.
@@ -146,6 +148,9 @@ func checkLatestVersion() (*ReleaseInfo, error) {
 	assetName := fmt.Sprintf("repoview-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	for _, asset := range release.Assets {
 		if asset.Name == assetName {
+			if !strings.HasPrefix(asset.BrowserDownloadURL, releaseDownloadPrefix) {
+				return info, fmt.Errorf("unexpected download URL %q", asset.BrowserDownloadURL)
+			}
 			info.DownloadURL = asset.BrowserDownloadURL
 			return info, nil
 		}
@@ -214,10 +219,39 @@ var errDownloadStalled = errors.New("download stalled")
 
 // newDownloadClient returns a client that bounds connecting (dial and TLS,
 // via DefaultTransport) and waiting for response headers, but not the body.
+// Redirects (GitHub sends release downloads to its CDN) must stay on HTTPS.
 func newDownloadClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = 30 * time.Second
-	return &http.Client{Transport: t}
+	return &http.Client{Transport: t, CheckRedirect: httpsOnlyRedirect}
+}
+
+func httpsOnlyRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect to %s", req.URL.Redacted())
+	}
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return nil
+}
+
+// maxReleaseBytes bounds a release download and the binary extracted from
+// it (the binary is ~15 MB), so a bad response can't fill the disk.
+var maxReleaseBytes int64 = 200 << 20
+
+var errTooLarge = errors.New("larger than expected for a repoview release")
+
+// copyLimited copies at most maxReleaseBytes, failing if src has more.
+func copyLimited(dst io.Writer, src io.Reader) error {
+	n, err := io.Copy(dst, io.LimitReader(src, maxReleaseBytes+1))
+	if err != nil {
+		return err
+	}
+	if n > maxReleaseBytes {
+		return errTooLarge
+	}
+	return nil
 }
 
 // download streams url into dst, failing only if no data arrives for idle.
@@ -257,7 +291,7 @@ func download(client *http.Client, url string, dst io.Writer, idle time.Duration
 		p.total = resp.ContentLength
 		dst = io.MultiWriter(dst, p)
 	}
-	_, err = io.Copy(dst, body)
+	err = copyLimited(dst, body)
 	if p != nil {
 		p.finish()
 	}
@@ -490,7 +524,7 @@ func extractTarGz(archivePath, destDir string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(out, tr); err != nil {
+		if err := copyLimited(out, tr); err != nil {
 			out.Close()
 			return err
 		}
@@ -524,7 +558,7 @@ func extractZip(archivePath, destDir string) error {
 			rc.Close()
 			return err
 		}
-		if _, err := io.Copy(out, rc); err != nil {
+		if err := copyLimited(out, rc); err != nil {
 			out.Close()
 			rc.Close()
 			return err
@@ -594,34 +628,49 @@ func maybeCheckForUpdates() {
 
 // stateFilePath returns the path to the state file.
 // This is a variable so it can be overridden in tests.
+// "" means there's nowhere private to keep it (no config dir): skip it
+// rather than fall back to a shared directory such as /tmp, where another
+// user could plant a symlink for us to write through.
 var stateFilePath = func() string {
-	configDir, err := os.UserConfigDir()
+	dir, err := configDir()
 	if err != nil {
-		configDir = os.TempDir()
+		return ""
 	}
-	return filepath.Join(configDir, "repoview", "state.json")
+	return filepath.Join(dir, "state.json")
 }
 
 // loadUpdateState loads the update state from disk.
 func loadUpdateState() UpdateState {
 	var state UpdateState
-	data, err := os.ReadFile(stateFilePath())
+	path := stateFilePath()
+	if path == "" {
+		return state
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return state
 	}
 	json.Unmarshal(data, &state)
+	// A check "in the future" (clock change, tampered file) would silence
+	// update notices indefinitely.
+	if state.LastUpdateCheck.After(time.Now()) {
+		state.LastUpdateCheck = time.Time{}
+	}
 	return state
 }
 
 // saveUpdateState saves the update state to disk.
 func saveUpdateState(state UpdateState) {
 	path := stateFilePath()
-	dir := filepath.Dir(path)
-	os.MkdirAll(dir, 0755)
-
+	if path == "" {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return
 	}
-	os.WriteFile(path, data, 0644)
+	_ = writeFileAtomic(path, data, 0o600) // replaces a symlink rather than writing through it
 }

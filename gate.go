@@ -83,6 +83,9 @@ func serverConfigFromEnv(root string) (serverConfig, error) {
 	if err != nil {
 		return cfg, err
 	}
+	if err := checkConfigOutsideRoot(dir, root); err != nil {
+		return cfg, err
+	}
 	secret, err := loadOrCreateSecret(dir)
 	if err != nil {
 		return cfg, err

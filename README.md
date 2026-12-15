@@ -129,7 +129,7 @@ cloudflared tunnel --url http://localhost:7777   # or a named tunnel with your h
 - Signing out clears the cookie on that device. To end every session (e.g. a lost laptop), change the password.
 - RepoView trusts `Cf-Connecting-IP` and `X-Forwarded-Proto` only from a proxy on the same machine (cloudflared), and ignores `X-Forwarded-For`. Don't put a proxy on another machine in front of it. Behind a local proxy that doesn't overwrite `Cf-Connecting-IP` (`tailscale serve`, a plain nginx), start RepoView with `--client-ip-header=` (or the header that proxy sets), or clients can choose their own address for the login limit.
 
-State lives in `~/.config/repoview/` (`$REPOVIEW_CONFIG_DIR` overrides it): `secret` (the session signing key) and `shares/<id>.json` (one file per served folder). Several RepoView instances can run at once: each serves on its own port and keeps its own shares and cookies, and instances serving the same folder share its links safely.
+State lives in `~/.config/repoview/` (`$REPOVIEW_CONFIG_DIR` overrides it; it must be outside the served folder, or RepoView refuses to start): `secret` (the session signing key) and `shares/<id>.json` (one file per served folder). Several RepoView instances can run at once: each serves on its own port and keeps its own shares and cookies, and instances serving the same folder share its links safely.
 
 Known limitation: in Obsidian vaults, raw HTML in notes is rendered as-is, so don't publicly serve a vault that holds notes from untrusted sources. The design, security model and a deployment checklist are in [docs/design/public-access-and-sharing.md](docs/design/public-access-and-sharing.md); read the checklist before going public.
 

@@ -10,8 +10,12 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+// gitTimeout bounds `git ls-files`; on timeout the listing falls back to a walk.
+var gitTimeout = 10 * time.Second
 
 // scope is the slice of the filesystem a request may see. The owner gets
 // the whole root; a share gets a sub-folder (or a single file) with stricter
@@ -178,12 +182,22 @@ func listFilesIn(root string) []string {
 // without it git C-quotes non-ASCII names (e.g. "T\341\273\255.md"). In a
 // sub-directory of a repo it lists only that directory, relative to it.
 // --others --exclude-standard adds untracked files that aren't ignored.
+//
+// A partial clone's missing blobs (e.g. a skip-worktree .gitignore) make git
+// fetch them, running the repository's core.sshCommand or an ext:: remote:
+// GIT_NO_LAZY_FETCH and protocol.allow=never (for git < 2.45) stop that.
+// A FIFO as .gitignore or core.excludesFile would block git forever, so it
+// gets gitTimeout.
 func gitFiles(root string) []string {
-	cmd := exec.Command("git",
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false",
+		"-c", "protocol.allow=never",
 		"-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
+	cmd.WaitDelay = time.Second // don't wait on pipes a killed git's children hold
 	out, err := cmd.Output()
 	if err != nil {
 		return nil

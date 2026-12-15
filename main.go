@@ -900,7 +900,9 @@ func handleOpen(w http.ResponseWriter, r *http.Request) {
 
 	// Try to run the editor command
 	cmd := exec.Command(editor.Command, filePath)
-	if err := cmd.Start(); err != nil {
+	if err := cmd.Start(); err == nil {
+		go cmd.Wait() // reap it, or every open leaves a zombie process
+	} else {
 		setupURL := editorSetupURLs[editorID]
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(OpenResponse{

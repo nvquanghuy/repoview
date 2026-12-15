@@ -261,7 +261,8 @@ repo, downloaded docs, a synced `.git` directory), and resource exhaustion.
 | Ids in rendered content | Notes and Word files set element ids (goldmark heading ids, raw HTML, mammoth footnotes). `getElementById` returns the first match and the content area precedes the dialogs, so `# Share password` used to replace the Share dialog's password field. `isolateContentIds` prefixes every `id` and `name` in rendered content with `user-content-` right after insertion; fragments stay unprefixed (`#setup`) and `contentAnchor` maps them back. App code never looks up content by raw id. |
 | Untrusted content in the SPA | SVG previews use `<img>`, never inline markup. Mermaid sources are re-rendered from text (`textContent`), never `innerHTML`; `securityLevel: 'strict'`. goldmark autolinks with `javascript:`/`vbscript:`/`data:` URLs lose their link (`markdown_safety.go`; goldmark only filters `[text](url)` links), and the SPA strips such URLs from every rendered markdown link as a second layer (Word links: see above), using `URL` parsing so `java\tscript:` is caught. Index placeholders are filled in one pass so names can't splice values into the injected config. Third-party scripts (mermaid, mammoth) are pinned to exact versions with SRI. |
 | Symlinked share roots | The shared item must resolve (after symlinks) inside the served root, at creation and on every visit, so a shared folder later replaced by a symlink (a pull, a sync) exposes nothing. |
-| No repository-configured commands | Share visitors never cause `git` to run (their file lists come from a walk). The owner's `git ls-files` runs with `core.fsmonitor=false`, `core.untrackedCache=false` and no system config, so a planted `.git/config` can't execute commands. |
+| No repository-configured commands | Share visitors never cause `git` to run (their file lists come from a walk). The owner's `git ls-files` runs with `core.fsmonitor=false`, `core.untrackedCache=false`, `protocol.allow=never`, `GIT_NO_LAZY_FETCH=1` and no system config, so a planted `.git/config` can't execute commands: not through fsmonitor, and not through a partial clone whose missing blobs (a skip-worktree `.gitignore`) would make git fetch them with the repository's `core.sshCommand` or an `ext::` remote. It also has a 10 s timeout (a FIFO as `.gitignore` or `core.excludesFile` would block it forever), after which the listing falls back to a walk. |
+| Config dir outside the served folder | Startup refuses a config dir (after resolving symlinks; a relative `REPOVIEW_CONFIG_DIR` is made absolute first) inside the served folder: its `secret` forges share sessions and its share store holds every share id and password hash, and both would be served like any other file. The update-check state also lives there (`0600`, written atomically); without a config dir it's skipped rather than kept in a shared temp folder. |
 | Resource limits | `/api/file` renders text files of at most 5 MB (larger: metadata and a download; binary files over 5 MB are sniffed from their first 512 bytes and shown from `/api/raw`; a 20 MB source file took ~3.5 GB to highlight). At most 4 concurrent search/backlinks/JSONL scans. Websockets: 4 KB messages, only existing paths watched, ≤256 watches per client, ≤256 connections. Login forms ≤4 KB, read only after the origin check. HTTP server: 10 s header timeout, 2 min idle timeout, 64 KB headers. |
 | Caching | `Cache-Control: no-store` on everything except icons, so Cloudflare never caches private pages (it caches by file extension, and SPA URLs end in `.md`, `.pdf`, …). |
 | Rate limiting | Attempts are reserved *before* the bcrypt check (parallel guesses can't race past). Limits: 5 per client (IPv6 grouped by /64), checked first so a client it refuses can't spend the shared budget, then 50 per login target (the owner login, or one share) across all clients, both per 15-minute window (a window starts at a key's first attempt, so up to twice the limit can fall in a 15-minute span that straddles two windows); at most 4 concurrent bcrypt checks. Each target has its own per-client table, so flooding the owner login can't block share logins. Locked-out keys survive a flood of new keys. |
@@ -295,7 +296,10 @@ Every confirmed finding is fixed and has a regression test.
   exploiting it needs someone who can write into the served folder at that
   moment. (`os.Root` would close it.)
 - Updates (`repoview update`) trust GitHub over TLS; there's no signature
-  check.
+  check. The asset URL must be this repository's release download, redirects
+  must stay on HTTPS and the download and extracted binary are capped at
+  200 MB. The release workflow pins its actions to commit SHAs (Dependabot
+  proposes updates).
 - Client IPs come from one header set by a proxy on the same machine
   (`--client-ip-header`, default cloudflared's); other proxies must overwrite
   it or it must be turned off.
@@ -364,6 +368,9 @@ Every confirmed finding is fixed and has a regression test.
   Bearer password cache, `--client-ip-header`.
 - `tests/repoview.spec.ts` "Rendering safety": a `.docx` with a script
   style map, the Word allowlist, ids in notes not shadowing app controls.
+- `hardening5_test.go`: no lazy fetch by `git ls-files` (planted partial
+  clone), FIFO ignore files, config dir inside the served folder, update
+  state not written through symlinks, HTTPS-only redirects, size caps.
 - `hardening_test.go`, `hardening2_test.go`: symlinked share roots, git
   fsmonitor, large files, websocket limits, known devices, per-target
   limiters, bounded login bodies, share prompt, server timeouts, heavy-scan
