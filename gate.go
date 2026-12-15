@@ -5,6 +5,7 @@ package main
 // Decisions are delegated to the pure functions in auth.go and scope.go.
 
 import (
+	"crypto/hmac"
 	cryptoRand "crypto/rand"
 	"encoding/json"
 	"errors"
@@ -55,6 +56,9 @@ type server struct {
 	clients map[string]*limiter // per login target: attempts per client
 	targets *limiter            // per login target, all clients together
 	checks  chan struct{}       // semaphore for concurrent bcrypt checks
+
+	bearerMu sync.Mutex
+	bearers  map[string]bearerEntry // share id -> last accepted Bearer password
 
 	validMu sync.Mutex
 	valid   map[string]validity // share id -> cached shareStillValid result
@@ -122,6 +126,7 @@ func newServer(cfg serverConfig) *server {
 		targets:      newLimiter(loginTargetMax, loginLockout),
 		checks:       make(chan struct{}, maxConcurrentChecks),
 		valid:        map[string]validity{},
+		bearers:      map[string]bearerEntry{},
 		index:        index,
 		hub:          newHub(),
 		api:          apiHandler(),
@@ -462,10 +467,50 @@ func (s *server) passwordAttempt(r *http.Request, target string, knownDevice boo
 	return nil
 }
 
-// knownDevice: this browser has signed in as owner before.
+// knownDevice: this browser has signed in as owner before. A share's
+// device token (Share set) doesn't count, even renamed to the owner's cookie.
 func (s *server) knownDevice(r *http.Request) bool {
 	c, ok := s.sessionClaims(r, deviceCookieName(s.inst))
-	return ok && c.Kind == kindDevice
+	return ok && c.Kind == kindDevice && c.Share == ""
+}
+
+// knownShareDevice: this browser has unlocked this share before, so a flood
+// of wrong guesses at the share (its per-share ceiling) doesn't lock it out.
+func (s *server) knownShareDevice(r *http.Request, sh Share) bool {
+	c, ok := s.sessionClaims(r, shareDeviceCookieName(sh.ID))
+	return ok && c.Kind == kindDevice && constantTimeEqual(c.Share, sh.ID)
+}
+
+// bearerCacheTTL: how long a correct Bearer password is remembered, so an
+// agent fetching many files costs one bcrypt check, not one per request
+// (which could keep the shared bcrypt slots busy and delay owner logins).
+const bearerCacheTTL = 10 * time.Minute
+
+type bearerEntry struct {
+	sum []byte
+	exp time.Time
+}
+
+func (s *server) bearerSum(sh Share, pw string) []byte {
+	return mac(s.secret, "bearer\x00"+sh.ID+"\x00"+sh.fingerprint()+"\x00"+pw)
+}
+
+// bearerCached reports whether pw was recently accepted for this share
+// (with its current password: the fingerprint is part of the sum).
+func (s *server) bearerCached(sh Share, pw string) bool {
+	s.bearerMu.Lock()
+	e, ok := s.bearers[sh.ID]
+	s.bearerMu.Unlock()
+	return ok && s.now().Before(e.exp) && hmac.Equal(e.sum, s.bearerSum(sh, pw))
+}
+
+// cacheBearer remembers a correct password, one per share (bounded by the
+// number of shares).
+func (s *server) cacheBearer(sh Share, pw string) {
+	e := bearerEntry{sum: s.bearerSum(sh, pw), exp: s.now().Add(bearerCacheTTL)}
+	s.bearerMu.Lock()
+	s.bearers[sh.ID] = e
+	s.bearerMu.Unlock()
 }
 
 // ── Owner login ─────────────────────────────────────────────
@@ -529,13 +574,21 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	base := "/s/" + ref
-	if !hasSlash {
-		target := base + "/"
+	// Everything below builds URLs from base (the SPA's RV.base, the
+	// password form's action), so it must be the canonical ref, never the
+	// slug as typed: "/s/%5C..%5Capi%5Cfile%3Fpath=x&-<id>/" would otherwise
+	// point the page's requests at other endpoints.
+	base := sh.URL()
+	if ref != sh.Ref() || !hasSlash {
+		target := base + "/" + escapePath(sub)
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
-		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		code := http.StatusMovedPermanently
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			code = http.StatusPermanentRedirect // keeps the method and body
+		}
+		http.Redirect(w, r, target, code)
 		return
 	}
 
@@ -565,6 +618,9 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 	unlocked := sh.PasswordHash == "" || s.ownerSession(r) || s.shareSession(r, sh)
 	// Agents and scripts send the password with every request (agent.go).
 	pw, bearer := bearerPassword(r)
+	if !unlocked && bearer && s.bearerCached(sh, pw) {
+		unlocked = true
+	}
 	if !unlocked && bearer {
 		if f := s.passwordAttempt(r, "share|"+sh.ID, false, sh.checkPassword, pw); f != nil {
 			if f.code == http.StatusTooManyRequests {
@@ -575,6 +631,7 @@ func (s *server) handleShareArea(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		s.cacheBearer(sh, pw)
 		unlocked = true
 	}
 	if !unlocked {
@@ -688,11 +745,18 @@ func (s *server) shareLogin(w http.ResponseWriter, r *http.Request, sh Share, ba
 	if !parseSmallForm(w, r) {
 		return
 	}
-	if !s.checkPassword(w, r, "share|"+sh.ID, false, sh.checkPassword, sharePromptPage(base)) {
+	if !s.checkPassword(w, r, "share|"+sh.ID, s.knownShareDevice(r, sh), sh.checkPassword, sharePromptPage(base)) {
 		return
 	}
 	s.setSession(w, r, shareCookieName(sh.ID), "/s/", claims{
 		Kind: kindShare, Inst: s.inst, Share: sh.ID, FP: sh.fingerprint(), Exp: sh.sessionExpiry(s.now()).Unix(),
+	})
+	devExp := s.now().Add(deviceMaxAge)
+	if sh.ExpiresAt != nil && sh.ExpiresAt.Before(devExp) {
+		devExp = *sh.ExpiresAt
+	}
+	s.setSession(w, r, shareDeviceCookieName(sh.ID), "/s/", claims{
+		Kind: kindDevice, Inst: s.inst, Share: sh.ID, Exp: devExp.Unix(),
 	})
 	http.Redirect(w, r, base+"/", http.StatusSeeOther)
 }

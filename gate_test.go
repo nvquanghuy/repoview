@@ -736,10 +736,15 @@ func TestShareVisit_SlugIsCosmetic(t *testing.T) {
 	owner := e.client()
 	e.login(owner)
 	sh := e.createShare(owner, "subdir", "", 0)
+	// Any slug still finds the share, by redirecting to the canonical link.
 	for _, ref := range []string{"renamed-" + sh.ID, sh.ID} {
-		if r := e.get(e.client(), "/s/"+ref+"/api/tree"); r.code != http.StatusOK {
-			t.Errorf("%s: %d", ref, r.code)
+		r := e.get(e.client(), "/s/"+ref+"/api/tree?path=.")
+		if r.code != http.StatusMovedPermanently || r.header.Get("Location") != sh.URL+"/api/tree?path=." {
+			t.Errorf("%s: %d %q", ref, r.code, r.header.Get("Location"))
 		}
+	}
+	if r := e.get(e.client(), sh.URL+"/api/tree"); r.code != http.StatusOK {
+		t.Errorf("canonical: %d", r.code)
 	}
 }
 

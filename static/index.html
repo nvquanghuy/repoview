@@ -3537,6 +3537,7 @@
                                     '<div class="readme-body markdown-body">' +
                                     data.content +
                                     "</div>";
+                                isolateContentIds(container);
                                 document
                                     .getElementById("content-area")
                                     .appendChild(container);
@@ -3645,6 +3646,106 @@
                 } catch (e) {
                     return true;
                 }
+            }
+
+            // Ids inside rendered documents get this prefix (as on GitHub), so
+            // a note's "# Share password" heading can't take over the app's own
+            // #share-password control: getElementById returns the first match
+            // and the content area comes before the dialogs. URL fragments
+            // stay unprefixed ("#setup"); contentAnchor maps them back.
+            var CONTENT_ID_PREFIX = "user-content-";
+
+            function isolateContentIds(container) {
+                container.querySelectorAll("[id]").forEach(function (el) {
+                    if (el.id.indexOf(CONTENT_ID_PREFIX) !== 0) el.id = CONTENT_ID_PREFIX + el.id;
+                });
+                // name= clobbers document.<name> (forms, images, iframes) and
+                // window.<name>; anchors keep it as a prefixed fragment target.
+                container.querySelectorAll("[name]").forEach(function (el) {
+                    var n = el.getAttribute("name");
+                    if (n.indexOf(CONTENT_ID_PREFIX) !== 0) el.setAttribute("name", CONTENT_ID_PREFIX + n);
+                });
+            }
+
+            // The fragment a content element is linked by ("setup" for
+            // id="user-content-setup").
+            function anchorSlug(el) {
+                var id = el.id || "";
+                return id.indexOf(CONTENT_ID_PREFIX) === 0 ? id.slice(CONTENT_ID_PREFIX.length) : id;
+            }
+
+            // The content element a fragment names, never an app control.
+            function contentAnchor(slug) {
+                if (!slug) return null;
+                var el = document.getElementById(CONTENT_ID_PREFIX + slug);
+                if (!el) {
+                    try {
+                        el = document.getElementById(CONTENT_ID_PREFIX + decodeURIComponent(slug));
+                    } catch (e) {}
+                }
+                return el;
+            }
+
+            // Word documents are untrusted: mammoth's output is reduced to the
+            // tags and attributes a document needs. A .docx can carry its own
+            // style map (turned off below, but not relied on) that maps text to
+            // any tag with any attributes, e.g. <img onerror=...>. Parsing in a
+            // <template> is inert: nothing loads or runs until it is cleaned.
+            var DOCX_TAGS = {};
+            ("P H1 H2 H3 H4 H5 H6 STRONG B EM I U S DEL INS SUB SUP SMALL MARK A IMG BR HR " +
+                "TABLE CAPTION COLGROUP COL THEAD TBODY TFOOT TR TD TH UL OL LI DL DT DD " +
+                "BLOCKQUOTE PRE CODE SPAN DIV SECTION ARTICLE ASIDE HEADER FOOTER FIGURE FIGCAPTION")
+                .split(" ").forEach(function (t) { DOCX_TAGS[t] = true; });
+            // Removed with their contents; any other unknown tag is unwrapped.
+            var DOCX_DROP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, IFRAME: 1, FRAME: 1, FRAMESET: 1,
+                OBJECT: 1, EMBED: 1, SVG: 1, MATH: 1, NOSCRIPT: 1, TEXTAREA: 1, SELECT: 1,
+                TITLE: 1, META: 1, LINK: 1, BASE: 1, AUDIO: 1, VIDEO: 1, SOURCE: 1, PORTAL: 1 };
+            var DOCX_ATTRS = { href: 1, src: 1, alt: 1, title: 1, id: 1, name: 1, colspan: 1, rowspan: 1, start: 1 };
+
+            function safeDocxHref(href) {
+                href = href.trim();
+                if (href.charAt(0) === "#") return true;
+                try {
+                    var p = new URL(href, location.href).protocol;
+                    return p === "http:" || p === "https:" || p === "mailto:";
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function sanitizeDocxHTML(html) {
+                var tpl = document.createElement("template");
+                tpl.innerHTML = html;
+                (function clean(parent) {
+                    Array.prototype.slice.call(parent.childNodes).forEach(function (node) {
+                        if (node.nodeType === Node.TEXT_NODE) return;
+                        if (node.nodeType !== Node.ELEMENT_NODE) {
+                            node.remove();
+                            return;
+                        }
+                        var tag = node.tagName.toUpperCase();
+                        // Only HTML elements: an <svg> or <math> subtree keeps
+                        // its own (lower-case) names and is dropped above.
+                        if (DOCX_DROP[tag] || node.namespaceURI !== "http://www.w3.org/1999/xhtml") {
+                            node.remove();
+                            return;
+                        }
+                        clean(node);
+                        if (!DOCX_TAGS[tag]) {
+                            node.replaceWith.apply(node, Array.prototype.slice.call(node.childNodes));
+                            return;
+                        }
+                        Array.prototype.slice.call(node.attributes).forEach(function (attr) {
+                            var name = attr.name.toLowerCase();
+                            var keep = DOCX_ATTRS[name];
+                            if (keep && name === "href") keep = tag === "A" && safeDocxHref(attr.value);
+                            // mammoth inlines pictures as data: URIs; nothing else may load.
+                            if (keep && name === "src") keep = tag === "IMG" && /^data:image\//i.test(attr.value.trim());
+                            if (!keep) node.removeAttribute(attr.name);
+                        });
+                    });
+                })(tpl.content);
+                return tpl.content;
             }
 
             function stripScriptLinks(container) {
@@ -3822,7 +3923,7 @@
                             if (headingSlug) {
                                 // Update URL to include the hash
                                 history.replaceState(null, '', location.pathname + '#' + headingSlug);
-                                var h = document.getElementById(headingSlug);
+                                var h = contentAnchor(headingSlug);
                                 if (h) h.scrollIntoView({ behavior: 'smooth' });
                             }
                         };
@@ -3839,7 +3940,7 @@
                     .forEach(function (link) {
                         link.onclick = function (e) {
                             var id = link.getAttribute("href").slice(1);
-                            var target = document.getElementById(id);
+                            var target = contentAnchor(id);
                             if (target) {
                                 e.preventDefault();
                                 target.scrollIntoView({ behavior: "smooth" });
@@ -3855,10 +3956,10 @@
                     .querySelectorAll("h1, h2, h3, h4, h5, h6")
                     .forEach(function (h) {
                         if (h.querySelector(".heading-anchor")) return; // Already has anchor
-                        var id = h.id;
+                        var id = anchorSlug(h);
                         if (!id) {
                             id = slugifyHeading(h.textContent);
-                            h.id = id;
+                            h.id = CONTENT_ID_PREFIX + id;
                         }
                         var anchor = document.createElement("a");
                         anchor.className = "heading-anchor";
@@ -3905,7 +4006,7 @@
                 container.querySelectorAll('.heading-section.collapsed').forEach(function(section) {
                     var heading = section.querySelector('h1, h2, h3, h4, h5, h6');
                     if (heading && heading.id) {
-                        ids.push(heading.id);
+                        ids.push(anchorSlug(heading));
                     }
                 });
                 return ids;
@@ -3996,7 +4097,7 @@
                     section.className = 'heading-section';
 
                     // Restore collapsed state
-                    if (collapsedIds.indexOf(heading.id) !== -1) {
+                    if (collapsedIds.indexOf(anchorSlug(heading)) !== -1) {
                         section.classList.add('collapsed');
                     }
 
@@ -4057,9 +4158,9 @@
                 headings.forEach(function (h) {
                     var level = parseInt(h.tagName.charAt(1));
                     var id =
-                        h.id ||
+                        anchorSlug(h) ||
                         h.textContent.toLowerCase().replace(/[^\w]+/g, "-");
-                    if (!h.id) h.id = id;
+                    if (!h.id) h.id = CONTENT_ID_PREFIX + id;
                     var text = h.textContent;
                     html +=
                         '<li><a class="outline-link outline-h' +
@@ -4078,7 +4179,7 @@
             function onOutlineLinkClick(e) {
                 e.preventDefault();
                 var id = e.target.getAttribute("href").slice(1);
-                var target = document.getElementById(id);
+                var target = contentAnchor(id);
                 if (target) {
                     expandSectionForElement(target);
                     // Save state after expanding
@@ -4183,17 +4284,20 @@
                     ]);
                     if (!resp.ok) throw new Error((await resp.text()).trim() || resp.statusText);
                     var buf = await resp.arrayBuffer();
-                    var result = await mammoth.convertToHtml({ arrayBuffer: buf });
+                    var result = await mammoth.convertToHtml({ arrayBuffer: buf }, { includeEmbeddedStyleMap: false });
                     if (currentFilePath !== path) return;
-                    var tmp = document.createElement("div");
-                    tmp.innerHTML = result.value;
-                    tmp.querySelectorAll("a[href]").forEach(function (a) {
-                        var href = a.getAttribute("href").trim();
-                        if (isScriptURL(href)) a.removeAttribute("href");
-                        else if (!href.startsWith("#")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+                    var doc = sanitizeDocxHTML(result.value);
+                    doc.querySelectorAll("a[href]").forEach(function (a) {
+                        if (!a.getAttribute("href").trim().startsWith("#")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
                     });
+                    isolateContentIds(doc);
                     var body = area.querySelector(".word-doc");
-                    body.innerHTML = tmp.innerHTML || '<p class="word-doc-status">This document is empty.</p>';
+                    if (doc.childNodes.length) {
+                        body.replaceChildren(doc);
+                        bindAnchorLinks(body);
+                    } else {
+                        body.innerHTML = '<p class="word-doc-status">This document is empty.</p>';
+                    }
                 } catch (err) {
                     if (currentFilePath !== path) return;
                     area.innerHTML = '<div class="binary-info"><p>Cannot render this document: ' +
@@ -4486,6 +4590,7 @@
                     function renderMarkdownPreview() {
                         area.innerHTML = previewHTML;
                         if (data.isMarkdown) {
+                            isolateContentIds(area.querySelector(".markdown-body"));
                             bindAnchorLinks(area);
                             var mdBody = area.querySelector(".markdown-body");
                             if (mdBody) {
@@ -4503,9 +4608,7 @@
                                 }
                                 // Scroll to hash if present
                                 if (location.hash) {
-                                    var target = document.getElementById(
-                                        location.hash.slice(1),
-                                    );
+                                    var target = contentAnchor(location.hash.slice(1));
                                     if (target) {
                                         expandSectionForElement(target);
                                         saveCollapseState(currentFilePath, getCollapsedIds(mdBody));

@@ -224,12 +224,20 @@ func fromLocalProxy(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// clientIP is the visitor's address: Cloudflare's Cf-Connecting-IP when the
-// request comes through a local tunnel, else the TCP peer. X-Forwarded-For is
+// clientIPHeader names the header a local proxy puts the visitor's address
+// in (--client-ip-header). The default suits cloudflared, which always
+// overwrites it. Behind a local proxy that passes it through unchanged
+// (tailscale serve, a plain nginx), a client could set it and get a fresh
+// per-client login budget with every request, so it must be "" (use the TCP
+// peer) or a header that proxy overwrites.
+var clientIPHeader = "Cf-Connecting-IP"
+
+// clientIP is the visitor's address: the proxy's clientIPHeader when the
+// request comes through a local proxy, else the TCP peer. X-Forwarded-For is
 // deliberately ignored: other local proxies pass client-supplied values on.
 func clientIP(r *http.Request) string {
-	if fromLocalProxy(r) {
-		if ip := strings.TrimSpace(r.Header.Get("Cf-Connecting-IP")); ip != "" {
+	if clientIPHeader != "" && fromLocalProxy(r) {
+		if ip := strings.TrimSpace(r.Header.Get(clientIPHeader)); ip != "" {
 			return ip
 		}
 	}
@@ -304,6 +312,9 @@ func instanceID(root string) string {
 func ownerCookieName(inst string) string  { return "rv_owner_" + inst }
 func shareCookieName(id string) string    { return "rv_share_" + id }
 func deviceCookieName(inst string) string { return "rv_device_" + inst }
+
+// shareDeviceCookieName: "this browser unlocked share <id> before".
+func shareDeviceCookieName(id string) string { return "rv_sdev_" + id }
 
 // ── Shares ──────────────────────────────────────────────────
 
@@ -427,7 +438,28 @@ func newShare(rnd io.Reader, now time.Time, relPath string, isDir bool, password
 	return s, nil
 }
 
-func (s Share) Ref() string { return s.Slug + "-" + s.ID }
+func (s Share) Ref() string {
+	if !safeSlug(s.Slug) {
+		return s.ID // a hand-edited store; links still work by id
+	}
+	return s.Slug + "-" + s.ID
+}
+
+// safeSlug: what slugify produces. Share pages build every URL from the
+// canonical ref, so it must not carry characters a browser rewrites
+// (backslashes, dot segments) or that end a path (?, #).
+func safeSlug(slug string) bool {
+	if slug == "" || len(slug) > slugMaxLen {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 func (s Share) URL() string { return "/s/" + s.Ref() }
 
 func (s Share) active(now time.Time) bool {

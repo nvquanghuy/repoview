@@ -75,9 +75,15 @@ visitors may use it, and resolve paths with `scopeOf(r).resolve(...)`, never
 
 ### Share area: `/s/<slug>-<id>/<sub>`
 
-1. Parse the id from the last 22 characters (slug ignored); look the share up
-   (fresh read of the store); unknown, expired or revoked → 404 page.
-2. `/s/<ref>` → 301 to `/s/<ref>/`.
+1. Parse the id from the last 22 characters; look the share up (fresh read
+   of the store); unknown, expired or revoked → 404 page.
+2. `/s/<ref>` without a slash, or with any ref other than the canonical
+   `<slug>-<id>` (`Share.Ref`) → 301 (308 for POST) to the canonical URL.
+   Everything after this builds URLs from the canonical base (`RV.base`, the
+   password form's action), never from the ref as typed: a crafted slug such
+   as `%5C..%5Capi%5Cfile%3Fpath=x&-<id>` would otherwise make the page's
+   requests (browsers turn `\` into `/`) hit other endpoints. A stored slug
+   that isn't what `slugify` makes is left out of the link.
 3. `POST /s/<ref>/login` → rate-limited password check → share cookie.
 4. Locked (password set, no valid share cookie, no owner session) → API
    paths 401, pages show the password prompt.
@@ -131,9 +137,12 @@ sent) gave them nothing. `agent.go` serves them the same share URLs as text.
   sizes, prefixed by one line saying each link returns raw contents.
 - **Passwords.** `Authorization: Bearer <password>` on any share path
   (pages and API), checked through the same rate limiters as the form
-  (`passwordAttempt`), on every request; no cookie is set, so nothing about
-  the agent outlives its requests. Failures are plain text with
-  `Retry-After` on 429. Bcrypt per request is bounded by the 4-check cap.
+  (`passwordAttempt`); no cookie is set. A correct password is remembered
+  for 10 minutes (an HMAC of share id, share fingerprint and password, one
+  per share), so an agent fetching many files costs one bcrypt check rather
+  than one per request, which could keep the 4 bcrypt slots busy and delay
+  owner logins. Wrong passwords always go through the limiter. Failures are
+  plain text with `Retry-After` on 429.
   The password never goes in a URL; the `?k=` alternative was rejected
   because it would put passwords in Cloudflare and proxy logs.
 - **Discovery is in the responses.** A locked agent request gets 401,
@@ -248,20 +257,22 @@ repo, downloaded docs, a synced `.git` directory), and resource exhaustion.
 | Websocket Origin check | Browsers attach cookies to cross-site websocket handshakes. |
 | Host check (local mode) | Without a password, a page whose own domain is re-pointed at this machine (DNS rebinding) would pass every Origin check, since its Origin and Host agree. Local mode answers only IP literals, `localhost`/`*.localhost`, single-label names, the machine's hostname and `--allowed-hosts` (`requireKnownHost`). Password mode doesn't need it: a rebound page carries no cookies. |
 | Raw content sandbox | `/_raw/` and `/api/raw` add a CSP sandbox to any response whose **final** type can run script (HTML, SVG, any XML/XSL), including files sniffed as HTML. In the preview iframe it is `sandbox allow-scripts` (opaque origin); opened as a top-level page (`Sec-Fetch-Dest: document`) it is plain `sandbox` (except through a preview capability URL or in local mode, see HTML previews), so a planted page can't draw a fake login form on our domain. A script-bearing file therefore never runs with the owner's cookies (otherwise it could create a passwordless share of everything). PDFs are left unsandboxed because viewers refuse to render in a sandbox. |
-| Untrusted content in the SPA | SVG previews use `<img>`, never inline markup. Mermaid sources are re-rendered from text (`textContent`), never `innerHTML`; `securityLevel: 'strict'`. goldmark autolinks with `javascript:`/`vbscript:`/`data:` URLs lose their link (`markdown_safety.go`; goldmark only filters `[text](url)` links), and the SPA strips such URLs from every rendered markdown and `.docx` link as a second layer, using `URL` parsing so `java\tscript:` is caught. Index placeholders are filled in one pass so names can't splice values into the injected config. Third-party scripts (mermaid, mammoth) are pinned to exact versions with SRI. |
+| Word documents | mammoth runs with `includeEmbeddedStyleMap: false`: a `.docx` may carry its own style map, which maps text to any tag with any attributes (`img[onerror=…]`, `iframe[srcdoc=…]`), i.e. script on our origin with the viewer's session. Not relied on alone: the output is parsed in an inert `<template>` and reduced to an allowlist (`sanitizeDocxHTML`: document tags; `href` only http(s)/mailto/`#`; `src` only `data:image/`; no event handlers or styles) before it is inserted. |
+| Ids in rendered content | Notes and Word files set element ids (goldmark heading ids, raw HTML, mammoth footnotes). `getElementById` returns the first match and the content area precedes the dialogs, so `# Share password` used to replace the Share dialog's password field. `isolateContentIds` prefixes every `id` and `name` in rendered content with `user-content-` right after insertion; fragments stay unprefixed (`#setup`) and `contentAnchor` maps them back. App code never looks up content by raw id. |
+| Untrusted content in the SPA | SVG previews use `<img>`, never inline markup. Mermaid sources are re-rendered from text (`textContent`), never `innerHTML`; `securityLevel: 'strict'`. goldmark autolinks with `javascript:`/`vbscript:`/`data:` URLs lose their link (`markdown_safety.go`; goldmark only filters `[text](url)` links), and the SPA strips such URLs from every rendered markdown link as a second layer (Word links: see above), using `URL` parsing so `java\tscript:` is caught. Index placeholders are filled in one pass so names can't splice values into the injected config. Third-party scripts (mermaid, mammoth) are pinned to exact versions with SRI. |
 | Symlinked share roots | The shared item must resolve (after symlinks) inside the served root, at creation and on every visit, so a shared folder later replaced by a symlink (a pull, a sync) exposes nothing. |
 | No repository-configured commands | Share visitors never cause `git` to run (their file lists come from a walk). The owner's `git ls-files` runs with `core.fsmonitor=false`, `core.untrackedCache=false` and no system config, so a planted `.git/config` can't execute commands. |
 | Resource limits | `/api/file` renders text files of at most 5 MB (larger: metadata and a download; binary files over 5 MB are sniffed from their first 512 bytes and shown from `/api/raw`; a 20 MB source file took ~3.5 GB to highlight). At most 4 concurrent search/backlinks/JSONL scans. Websockets: 4 KB messages, only existing paths watched, ≤256 watches per client, ≤256 connections. Login forms ≤4 KB, read only after the origin check. HTTP server: 10 s header timeout, 2 min idle timeout, 64 KB headers. |
 | Caching | `Cache-Control: no-store` on everything except icons, so Cloudflare never caches private pages (it caches by file extension, and SPA URLs end in `.md`, `.pdf`, …). |
 | Rate limiting | Attempts are reserved *before* the bcrypt check (parallel guesses can't race past). Limits: 5 per client (IPv6 grouped by /64), checked first so a client it refuses can't spend the shared budget, then 50 per login target (the owner login, or one share) across all clients, both per 15-minute window (a window starts at a key's first attempt, so up to twice the limit can fall in a 15-minute span that straddles two windows); at most 4 concurrent bcrypt checks. Each target has its own per-client table, so flooding the owner login can't block share logins. Locked-out keys survive a flood of new keys. |
-| Known devices | A successful owner login also sets `rv_device_<instance>` (Path `/login`, 1 year; a signed "this browser signed in before", not a session). It skips the per-login ceiling, so someone hammering the owner login can block sign-ins only from browsers you haven't used before; existing sessions keep working either way. |
-| Proxy headers | `Cf-Connecting-IP` and `X-Forwarded-Proto` are trusted only from a loopback peer (cloudflared on the same machine). `X-Forwarded-For` is ignored: other local proxies pass client values through. |
+| Known devices | A successful owner login also sets `rv_device_<instance>` (Path `/login`, 1 year; a signed "this browser signed in before", not a session). It skips the per-login ceiling, so someone hammering the owner login can block sign-ins only from browsers you haven't used before; existing sessions keep working either way. Share logins do the same with `rv_sdev_<id>` (Path `/s/`, until the share expires, at most 1 year). The two never stand in for each other: an owner device token has no share id, and a share's is refused as the owner's. |
+| Proxy headers | `Cf-Connecting-IP` and `X-Forwarded-Proto` are trusted only from a loopback peer (cloudflared on the same machine). `X-Forwarded-For` is ignored: other local proxies pass client values through. Behind a local proxy that also passes `Cf-Connecting-IP` through (`tailscale serve`, nginx), `--client-ip-header=` turns it off (or names the header that proxy overwrites); otherwise clients choose their own per-client rate-limit key (the per-login ceiling still holds). |
 | Redirects | `next` must be a single-slash local path without backslashes or control characters (`/\t/evil.com` would become `//evil.com`). |
 | Other headers | `nosniff`, `X-Frame-Options: SAMEORIGIN`, `X-Robots-Tag: noindex`. |
 | Env scrubbing | The password variables are removed from the environment at startup so editors launched via `/api/open` don't inherit them. |
 | Revoked shares' websockets | Closed by a sweep every 30 s and on the next file event; validity cached 2 s. |
 | Share prompt | Shows "Protected link", not the shared item's name. |
-| Dependencies | Built with Go ≥ 1.26.11 (the `go` line in `go.mod`, which the release workflow uses) and goldmark ≥ 1.7.17; `govulncheck ./...` reports nothing. Re-run it before releases. |
+| Dependencies | Built with Go ≥ 1.26.12 (the `go` line in `go.mod`, which the release workflow uses) and goldmark ≥ 1.7.17; `govulncheck ./...` reports nothing. Re-run it before releases. |
 
 Two rounds of independent review (white-box backend and frontend, and a
 black-box pentest of a running instance behind a simulated tunnel) probed
@@ -285,8 +296,9 @@ Every confirmed finding is fixed and has a regression test.
   moment. (`os.Root` would close it.)
 - Updates (`repoview update`) trust GitHub over TLS; there's no signature
   check.
-- Only one proxy setup is supported for client IPs: cloudflared on the same
-  machine.
+- Client IPs come from one header set by a proxy on the same machine
+  (`--client-ip-header`, default cloudflared's); other proxies must overwrite
+  it or it must be turned off.
 - Share passwords can't be changed; revoke and re-share.
 
 ## Deploying on the internet: checklist
@@ -347,6 +359,11 @@ Every confirmed finding is fixed and has a regression test.
   unclean watch paths, the websocket cap under concurrency, non-UTF-8 names).
 - `render_security_test.go`: autolink script URLs, single-pass placeholders,
   top-level raw sandbox, local-mode headers.
+- `hardening4_test.go`: canonical share base (crafted slugs), unsafe stored
+  slugs, share known devices and their separation from owner devices, the
+  Bearer password cache, `--client-ip-header`.
+- `tests/repoview.spec.ts` "Rendering safety": a `.docx` with a script
+  style map, the Word allowlist, ids in notes not shadowing app controls.
 - `hardening_test.go`, `hardening2_test.go`: symlinked share roots, git
   fsmonitor, large files, websocket limits, known devices, per-target
   limiters, bounded login bodies, share prompt, server timeouts, heavy-scan

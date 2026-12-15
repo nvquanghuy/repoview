@@ -89,6 +89,7 @@ func main() {
 	port := flag.Int("port", 7777, "port to serve on")
 	noBrowser := flag.Bool("no-browser", false, "don't open browser on startup")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.StringVar(&clientIPHeader, "client-ip-header", clientIPHeader, "header a proxy on this machine puts the visitor's address in; empty to use the connection's address (set it empty behind tailscale serve or a proxy that doesn't overwrite Cf-Connecting-IP)")
 	allowedHosts := flag.String("allowed-hosts", "", "comma-separated extra host names to answer to without a password (\".example.com\" allows subdomains)")
 	flag.Parse()
 

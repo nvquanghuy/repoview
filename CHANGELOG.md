@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- [security] Opening a Word file (`.docx`) could run script with your session: a `.docx` can carry its own style map that turns its text into any HTML, such as `<img onerror=…>`, and a planted document could, for example, create a passwordless share of everything. Embedded style maps are now ignored and the converted document is reduced to plain document markup (headings, text formatting, lists, tables, links, inline pictures) before it's shown
+- [security] Built with Go 1.26.12, which fixes five vulnerabilities in `net/http` and `mime/multipart` (excess CPU and memory on crafted requests)
+- [security] A note's headings and ids can no longer take over the viewer's own controls: a heading such as `# Share password` silently changed the Share dialog's password and expiry. Ids in rendered notes and Word files now start with `user-content-` (as on GitHub); `#section` links work as before
+- [security] Share links are served only under their canonical address: a link with a different or crafted name before the id redirects to the real one, so a crafted link can't point the share page's requests elsewhere
+- [added] `--client-ip-header`: which header a proxy on the same machine puts the visitor's address in (default `Cf-Connecting-IP`, for cloudflared). Behind `tailscale serve` or another proxy that passes that header through, set it empty (`--client-ip-header=`) so a client can't pick its own rate-limit address
+- [changed] Browsers that have unlocked a password share before can still unlock it while someone floods it with wrong guesses (as with the owner login), and an agent's correct `Authorization: Bearer` password is checked once and remembered for 10 minutes instead of on every request
 
 ## [v0.30.0] - 2026-12-03
 

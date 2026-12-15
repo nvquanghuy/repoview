@@ -1019,7 +1019,7 @@ test.describe("Wiki links", () => {
     await wikiLink.click();
 
     // Should navigate to hello.md and the Code Block heading should be visible
-    await expect(page.locator("#content-area .markdown-body h2#code-block")).toBeVisible();
+    await expect(page.locator("#content-area .markdown-body h2#user-content-code-block")).toBeVisible();
 
     // URL should include the hash
     expect(page.url()).toContain("/hello.md#code-block");
@@ -1173,10 +1173,78 @@ test.describe("Rendering safety", () => {
         '<a id="a3" href="VBScript:x">c</a> <a id="a4" href="data:text/html,x">d</a> <a id="ok" href="https://example.com/">ok</a></p>',
     );
     await page.goto("/evil.md");
-    await expect(page.locator("#content-area #ok")).toHaveAttribute("href", "https://example.com/");
+    await expect(page.locator("#content-area #user-content-ok")).toHaveAttribute("href", "https://example.com/");
     for (const id of ["a1", "a2", "a3", "a4"]) {
-      await expect(page.locator(`#content-area #${id}`)).not.toHaveAttribute("href", /.*/);
+      await expect(page.locator(`#content-area #user-content-${id}`)).not.toHaveAttribute("href", /.*/);
     }
+  });
+
+  test("a .docx can't run script through its embedded style map", async ({ page }) => {
+    const fs = require("fs") as typeof import("fs");
+    const path = require("path") as typeof import("path");
+    // Its style map turns the heading into <iframe srcdoc="<script>"> and the
+    // paragraph into <img onerror> with id="share-password".
+    const docx = fs.readFileSync(path.join(__dirname, "fixtures", "stylemap-xss.docx"));
+    await page.route("**/api/file?path=evil.docx", (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ name: "evil.docx", path: "evil.docx", isWord: true, size: docx.length }),
+      }),
+    );
+    await page.route("**/_raw/evil.docx", (route) =>
+      route.fulfill({ contentType: "application/octet-stream", body: docx }),
+    );
+    await page.goto("/evil.docx");
+    const doc = page.locator("#content-area .word-doc");
+    await expect(doc).toContainText("Body text");
+    await expect(doc.locator("h1")).toHaveText("Quarterly report");
+    await expect(doc.locator("iframe, img")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+  });
+
+  test("Word HTML is reduced to an allowlist before it reaches the page", async ({ page }) => {
+    await page.goto("/");
+    const out = await page.evaluate(() => {
+      const frag = (window as any).sanitizeDocxHTML(
+        '<div id="x" onclick="window.__pwned=1" style="color:red">t<img src="x" onerror="window.__pwned=2">' +
+          '<img src="data:image/png;base64,AAAA" alt="pic"><a href="javascript:alert(1)">j</a>' +
+          '<a href="https://example.com/">ok</a><a href="#fn1">fn</a><span>s</span>' +
+          '<svg><script>window.__pwned=3</script></svg><iframe srcdoc="<script>parent.__pwned=4</script>"></iframe>' +
+          '<form action="/api/shares"><input name="path"></form><custom-tag>kept</custom-tag></div>',
+      );
+      const div = document.createElement("div");
+      div.appendChild(frag);
+      return div.innerHTML;
+    });
+    expect(out).toBe(
+      '<div id="x">t<img><img src="data:image/png;base64,AAAA" alt="pic"><a>j</a>' +
+        '<a href="https://example.com/">ok</a><a href="#fn1">fn</a><span>s</span>kept</div>',
+    );
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+  });
+
+  test("ids in notes can't take over the app's own elements", async ({ page }) => {
+    await serveMarkdown(
+      page,
+      '<p><a href="#outline-sidebar">jump</a></p><h1 id="search-results">Search results</h1>' +
+        '<h2 id="outline-sidebar">Outline sidebar</h2><p>text</p><h2 id="share-password">Share password</h2>' +
+        '<form name="evilform"></form>',
+    );
+    await page.goto("/evil.md#outline-sidebar");
+    await expect(page.locator("#content-area h2").first()).toHaveAttribute("id", "user-content-outline-sidebar");
+    for (const id of ["search-results", "outline-sidebar", "share-password"]) {
+      const inContent = await page.evaluate((id) => !!document.getElementById(id)?.closest("#content-area"), id);
+      expect(inContent, id).toBe(false);
+    }
+    expect(await page.evaluate(() => (document as any).evilform)).toBeUndefined();
+    // Fragments still use the plain slug.
+    await expect(page.locator("#content-area h2 .heading-anchor").first()).toHaveAttribute("href", "#outline-sidebar");
+    // Search still works.
+    await page.locator("#search-btn").click();
+    await page.keyboard.type("hello");
+    await expect(page.locator("#search-results")).toContainText("hello");
   });
 });
 
