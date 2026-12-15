@@ -1230,7 +1230,8 @@ test.describe("Rendering safety", () => {
       page,
       '<p><a href="#outline-sidebar">jump</a></p><h1 id="search-results">Search results</h1>' +
         '<h2 id="outline-sidebar">Outline sidebar</h2><p>text</p><h2 id="share-password">Share password</h2>' +
-        '<form name="evilform"></form>',
+        '<form name="evilform"></form><p><a name="top"></a></p><h3 id="user-content-setup">User content setup</h3>' +
+        '<h3 id="setup">Setup</h3>',
     );
     await page.goto("/evil.md#outline-sidebar");
     await expect(page.locator("#content-area h2").first()).toHaveAttribute("id", "user-content-outline-sidebar");
@@ -1241,6 +1242,11 @@ test.describe("Rendering safety", () => {
     expect(await page.evaluate(() => (document as any).evilform)).toBeUndefined();
     // Fragments still use the plain slug.
     await expect(page.locator("#content-area h2 .heading-anchor").first()).toHaveAttribute("href", "#outline-sidebar");
+    // Old-style <a name> targets still work, and a heading whose own slug
+    // starts with the prefix doesn't collide with another.
+    expect(await page.evaluate(() => (window as any).contentAnchor("top")?.getAttribute("name"))).toBe("user-content-top");
+    const ids = await page.locator("#content-area h3").evaluateAll((hs) => hs.map((h) => h.id));
+    expect(ids).toEqual(["user-content-user-content-setup", "user-content-setup"]);
     // Search still works.
     await page.locator("#search-btn").click();
     await page.keyboard.type("hello");

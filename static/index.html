@@ -3655,15 +3655,17 @@
             // stay unprefixed ("#setup"); contentAnchor maps them back.
             var CONTENT_ID_PREFIX = "user-content-";
 
+            // Always prefixed, even ids that already start with the prefix
+            // (a heading "User content setup"), so two headings can't end up
+            // with one id. Call once, on freshly inserted content.
             function isolateContentIds(container) {
                 container.querySelectorAll("[id]").forEach(function (el) {
-                    if (el.id.indexOf(CONTENT_ID_PREFIX) !== 0) el.id = CONTENT_ID_PREFIX + el.id;
+                    el.id = CONTENT_ID_PREFIX + el.id;
                 });
                 // name= clobbers document.<name> (forms, images, iframes) and
-                // window.<name>; anchors keep it as a prefixed fragment target.
+                // window.<name>; <a name> stays a fragment target via contentAnchor.
                 container.querySelectorAll("[name]").forEach(function (el) {
-                    var n = el.getAttribute("name");
-                    if (n.indexOf(CONTENT_ID_PREFIX) !== 0) el.setAttribute("name", CONTENT_ID_PREFIX + n);
+                    el.setAttribute("name", CONTENT_ID_PREFIX + el.getAttribute("name"));
                 });
             }
 
@@ -3674,16 +3676,25 @@
                 return id.indexOf(CONTENT_ID_PREFIX) === 0 ? id.slice(CONTENT_ID_PREFIX.length) : id;
             }
 
-            // The content element a fragment names, never an app control.
+            // The content element a fragment names (by id, or an old-style
+            // <a name>), never an app control.
             function contentAnchor(slug) {
                 if (!slug) return null;
-                var el = document.getElementById(CONTENT_ID_PREFIX + slug);
-                if (!el) {
-                    try {
-                        el = document.getElementById(CONTENT_ID_PREFIX + decodeURIComponent(slug));
-                    } catch (e) {}
+                var names = [slug];
+                try {
+                    var decoded = decodeURIComponent(slug);
+                    if (decoded !== slug) names.push(decoded);
+                } catch (e) {}
+                var area = document.getElementById("content-area");
+                for (var i = 0; i < names.length; i++) {
+                    var el = document.getElementById(CONTENT_ID_PREFIX + names[i]);
+                    if (el) return el;
+                    var named = document.getElementsByName(CONTENT_ID_PREFIX + names[i]);
+                    for (var j = 0; j < named.length; j++) {
+                        if (area && area.contains(named[j])) return named[j];
+                    }
                 }
-                return el;
+                return null;
             }
 
             // Word documents are untrusted: mammoth's output is reduced to the
