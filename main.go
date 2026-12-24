@@ -1358,6 +1358,9 @@ func watchLoop(watcher *fsnotify.Watcher, h *hub) {
 			if !ok {
 				return
 			}
+			if event.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
+				invalidateFileLists()
+			}
 			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
 				h.notifyAbs(event.Name)
 			}

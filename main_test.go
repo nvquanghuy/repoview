@@ -27,6 +27,7 @@ func setRoot(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	rootDir = abs
+	invalidateFileLists()
 }
 
 // ── Tree tests ──────────────────────────────────────────────

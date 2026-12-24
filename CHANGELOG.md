@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [changed] Searching notes is 3–4× faster and allocates 4–7× less memory per search: files are read into reused buffers, binaries are dropped after their first 512 bytes, plain-ASCII queries no longer lowercase every note with full Unicode rules, and the file list is reused for 3 seconds instead of being rebuilt on every keystroke (sooner when a watched folder changes)
+
 
 ## [v0.31.0] - 2026-12-15
 

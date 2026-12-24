@@ -9,7 +9,10 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -189,7 +192,7 @@ func (s scope) allFiles() []string {
 		return nil
 	}
 	if !s.restricted {
-		return listFilesIn(s.root)
+		return cachedListFiles(s.root)
 	}
 	// Share visitors never make us run git: a repository's own config can
 	// make git execute commands (core.fsmonitor), and a walk is enough here.
@@ -232,6 +235,44 @@ func (s scope) restrictedFiles() []string {
 	})
 	return files
 }
+
+// fileListTTL is how long the owner's file list is reused. Search runs on
+// every pause in typing and each run listed the tree again (`git ls-files`
+// took 25 ms of a 90 ms search in a 3,400-note vault). The browser's own
+// list is at least this stale; file events from watched folders end it
+// early (invalidateFileLists).
+var fileListTTL = 3 * time.Second
+
+// fileListGen is bumped by invalidateFileLists; a list made under an older
+// generation is not reused.
+var fileListGen atomic.Int64
+
+type fileListEntry struct {
+	mu    sync.Mutex // one listing per root at a time; others wait for it
+	ok    bool
+	gen   int64
+	at    time.Time
+	files []string
+}
+
+var fileLists sync.Map // root -> *fileListEntry
+
+// cachedListFiles is listFilesIn(root), reused for fileListTTL. Callers get
+// their own copy (scope.files filters it in place).
+func cachedListFiles(root string) []string {
+	v, _ := fileLists.LoadOrStore(root, &fileListEntry{})
+	e := v.(*fileListEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	gen := fileListGen.Load()
+	if !e.ok || e.gen != gen || time.Since(e.at) >= fileListTTL {
+		e.files, e.ok, e.gen, e.at = listFilesIn(root), true, gen, time.Now()
+	}
+	return slices.Clone(e.files)
+}
+
+// invalidateFileLists makes the next listing of every root fresh.
+func invalidateFileLists() { fileListGen.Add(1) }
 
 // listFilesIn lists files under root, preferring `git ls-files` (fast and
 // respects .gitignore; includes untracked files, so new ones show up before

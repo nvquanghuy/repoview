@@ -11,6 +11,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // writeVault creates a temporary notes folder (not a git repo, so listFiles
@@ -279,5 +282,152 @@ func TestListFilesGitNonASCII(t *testing.T) {
 	want := map[string]bool{"Tử vi/phong thủy.md": true, "plain.md": true}
 	if len(got) != 2 || !want[got[0]] || !want[got[1]] {
 		t.Fatalf("listFilesIn() = %q, want unquoted UTF-8 paths %v", got, names)
+	}
+}
+
+// ASCII queries lower only A-Z, so matches are case-insensitive in notes
+// with non-ASCII text, and snippets of long lines stay centred on the match.
+func TestSearch_ASCIIQueryInNonASCIINote(t *testing.T) {
+	long := strings.Repeat("Tử vi “quote” ", 30) + "the KUBERNETES cluster" + strings.Repeat(" tail", 40)
+	writeVault(t, map[string]string{
+		"vn.md": "Đây là ghi chú\nUses Kubernetes here\n" + long + "\n",
+	})
+	srv := newTestServer(t)
+	defer srv.Close()
+
+	got := doSearch(t, srv.URL, "kubernetes", "")
+	if len(got.Results) != 1 {
+		t.Fatalf("results = %+v", got.Results)
+	}
+	r := got.Results[0]
+	if r.Count != 2 || len(r.Snippets) != 2 || r.Snippets[0].Line != 2 || r.Snippets[1].Line != 3 {
+		t.Fatalf("result = %+v", r)
+	}
+	if s := r.Snippets[1].Text; !strings.Contains(s, "KUBERNETES") || !strings.HasPrefix(s, "…") {
+		t.Errorf("long-line snippet not centred on the match: %q", s)
+	}
+}
+
+// A query with non-ASCII terms is matched with Unicode case folding.
+func TestSearch_NonASCIIQuery(t *testing.T) {
+	writeVault(t, map[string]string{
+		"a.md": "line one\nTỬ VI hôm nay\n",
+		"b.md": "tu vi\n",
+	})
+	srv := newTestServer(t)
+	defer srv.Close()
+
+	got := doSearch(t, srv.URL, "tử", "")
+	if paths := resultPaths(got); !reflect.DeepEqual(paths, []string{"a.md"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if s := got.Results[0].Snippets; len(s) != 1 || s[0].Line != 2 || s[0].Text != "TỬ VI hôm nay" {
+		t.Errorf("snippets = %+v", s)
+	}
+}
+
+// Files are read in two steps (a 512-byte sniff, then the rest); matches
+// on either side of that boundary, and in files of exactly that size, count.
+func TestSearch_SniffBoundary(t *testing.T) {
+	pad := func(n int) string { return strings.Repeat("a", n-1) + "\n" }
+	writeVault(t, map[string]string{
+		"exact.md":  pad(512-len("zebra\n")) + "zebra\n",
+		"after.md":  pad(512) + "zebra\n",
+		"across.md": strings.Repeat("a", 509) + "zebra\n",
+		"short.md":  "zebra",
+	})
+	srv := newTestServer(t)
+	defer srv.Close()
+
+	got := doSearch(t, srv.URL, "zebra", "")
+	if paths := resultPaths(got); !reflect.DeepEqual(paths, []string{"across.md", "after.md", "exact.md", "short.md"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
+// Read buffers are reused across files: a small file must never match on
+// what a larger file left in the buffer.
+func TestSearch_ReusedBufferHoldsNoStaleData(t *testing.T) {
+	writeVault(t, map[string]string{
+		"big.md":   strings.Repeat("x", 4000) + " leftover\n",
+		"small.md": "tiny\n",
+	})
+	files := []string{"big.md", "small.md", "big.md", "small.md"}
+	for i := 0; i < 20; i++ {
+		res := searchFilesUnder(context.Background(), rootDir, files, []string{"leftover"})
+		for _, r := range res {
+			if r.Path == "small.md" {
+				t.Fatalf("small.md matched stale buffer contents: %+v", r)
+			}
+		}
+	}
+}
+
+func TestAsciiLower(t *testing.T) {
+	src := []byte("Hello ÀB Tử @[`{Z")
+	got := asciiLower(nil, src)
+	if string(got) != "hello Àb tử @[`{z" || len(got) != len(src) {
+		t.Errorf("asciiLower = %q", got)
+	}
+	if string(src) != "Hello ÀB Tử @[`{Z" {
+		t.Errorf("source changed: %q", src)
+	}
+}
+
+// The owner's file list is reused for fileListTTL, handed out as copies,
+// and made fresh again by invalidateFileLists.
+func TestCachedListFiles(t *testing.T) {
+	writeVault(t, map[string]string{"a.md": "a"})
+	first := cachedListFiles(rootDir)
+	if !reflect.DeepEqual(first, []string{"a.md"}) {
+		t.Fatalf("first = %v", first)
+	}
+	first[0] = "mutated"
+
+	if err := os.WriteFile(filepath.Join(rootDir, "b.md"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cachedListFiles(rootDir); !reflect.DeepEqual(got, []string{"a.md"}) {
+		t.Errorf("within TTL: got %v, want the cached, unmutated list", got)
+	}
+	invalidateFileLists()
+	if got := cachedListFiles(rootDir); !reflect.DeepEqual(got, []string{"a.md", "b.md"}) {
+		t.Errorf("after invalidate: got %v", got)
+	}
+
+	old := fileListTTL
+	fileListTTL = 0
+	defer func() { fileListTTL = old }()
+	if err := os.WriteFile(filepath.Join(rootDir, "c.md"), []byte("c"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cachedListFiles(rootDir); len(got) != 3 {
+		t.Errorf("after TTL: got %v", got)
+	}
+}
+
+// A file created in a watched folder ends the cached list early.
+func TestWatchLoopInvalidatesFileLists(t *testing.T) {
+	dir := t.TempDir()
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.Add(dir); err != nil {
+		t.Fatal(err)
+	}
+	go watchLoop(w, newHub())
+
+	before := fileListGen.Load()
+	if err := os.WriteFile(filepath.Join(dir, "new.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for fileListGen.Load() == before {
+		if time.Now().After(deadline) {
+			t.Fatal("file list generation not bumped by a Create event")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -137,9 +137,10 @@ func searchFilesUnder(ctx context.Context, root string, files []string, terms []
 	if len(terms) == 0 {
 		return nil
 	}
+	q := newSearchTerms(terms)
 
 	results := parallelMap(ctx, files, func(rel string) (SearchResult, bool) {
-		return searchFile(root, rel, terms)
+		return searchFile(root, rel, q)
 	})
 
 	sort.Slice(results, func(i, j int) bool {
@@ -155,27 +156,107 @@ func searchFilesUnder(ctx context.Context, root string, files []string, terms []
 	return results
 }
 
+// searchTerms is a parsed query prepared once for a whole scan.
+type searchTerms struct {
+	terms  []string // lower-cased
+	bterms [][]byte
+	// ascii: every term is plain ASCII, so files only need A-Z lowered
+	// (asciiLower), which keeps byte offsets identical to the original.
+	ascii bool
+}
+
+func newSearchTerms(terms []string) *searchTerms {
+	q := &searchTerms{terms: terms, ascii: true}
+	for _, t := range terms {
+		q.bterms = append(q.bterms, []byte(t))
+		for i := 0; i < len(t); i++ {
+			if t[i] >= utf8.RuneSelf {
+				q.ascii = false
+			}
+		}
+	}
+	return q
+}
+
+// searchBufPool holds read buffers so a scan doesn't allocate (and grow)
+// one per file. Buffers above searchPoolMaxBytes are dropped instead of
+// kept, bounding what idle pools hold to workers x that size.
+var searchBufPool = sync.Pool{New: func() any { return new([]byte) }}
+
+const searchPoolMaxBytes = 512 << 10
+
+// asciiLower appends src to dst with A-Z lower-cased. Unlike bytes.ToLower
+// it never changes lengths (offsets map 1:1 onto src) and stays fast on
+// text with a few non-ASCII characters, where bytes.ToLower goes rune by
+// rune through the whole file.
+func asciiLower(dst, src []byte) []byte {
+	start := len(dst)
+	dst = append(dst, src...)
+	for i := start; i < len(dst); i++ {
+		if c := dst[i]; 'A' <= c && c <= 'Z' {
+			dst[i] = c + ('a' - 'A')
+		}
+	}
+	return dst
+}
+
 // searchFile checks a single file. ok is false when the file doesn't match,
 // can't be read, is too large, or looks binary.
-func searchFile(root, rel string, terms []string) (res SearchResult, ok bool) {
+func searchFile(root, rel string, q *searchTerms) (res SearchResult, ok bool) {
 	abs := filepath.Join(root, filepath.FromSlash(rel))
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > searchMaxFileSize {
+	f, info, err := openRegular(abs)
+	if err != nil {
 		return res, false
 	}
-	data, err := readRegular(abs, searchMaxFileSize)
-	if err != nil || isBinaryContent(data) {
+	defer f.Close()
+	if info.Size() > searchMaxFileSize {
 		return res, false
+	}
+	size := int(info.Size())
+
+	// Sniff the start before allocating for the rest: binaries are dropped
+	// after 512 bytes.
+	var head [512]byte
+	n, _ := io.ReadFull(f, head[:min(len(head), size)])
+	if isBinaryContent(head[:n]) {
+		return res, false
+	}
+
+	// One buffer holds the file and, for ASCII queries, its lowered copy.
+	need := size
+	if q.ascii {
+		need *= 2
+	}
+	bp := searchBufPool.Get().(*[]byte)
+	if cap(*bp) < need {
+		*bp = make([]byte, 0, need)
+	}
+	defer func() {
+		if cap(*bp) <= searchPoolMaxBytes {
+			searchBufPool.Put(bp)
+		}
+	}()
+	// A file that grew since it was opened is cut at its old size.
+	data := (*bp)[:size]
+	copy(data, head[:n])
+	if n == len(head) {
+		m, _ := io.ReadFull(f, data[n:])
+		n += m
+	}
+	data = data[:n]
+
+	var lower []byte
+	if q.ascii {
+		lower = asciiLower((*bp)[size:size], data)
+	} else {
+		lower = bytes.ToLower(data)
 	}
 
 	lowerPath := strings.ToLower(rel)
 	lowerName := path.Base(lowerPath)
-	lowerData := bytes.ToLower(data)
-
 	nameMatch := true
-	for _, t := range terms {
-		inPath := strings.Contains(lowerPath, t)
-		if !inPath && !bytes.Contains(lowerData, []byte(t)) {
+	for i, t := range q.terms {
+		if !strings.Contains(lowerPath, t) && !bytes.Contains(lower, q.bterms[i]) {
 			return res, false
 		}
 		if !strings.Contains(lowerName, t) {
@@ -184,6 +265,35 @@ func searchFile(root, rel string, terms []string) (res SearchResult, ok bool) {
 	}
 
 	res = SearchResult{Path: rel, NameMatch: nameMatch, Snippets: []SearchSnippet{}}
+	addLine := func(lineNo int, line []byte, at int) {
+		res.Count++
+		if len(res.Snippets) < searchSnippetsPerFile {
+			text := strings.TrimRight(string(line), "\r")
+			res.Snippets = append(res.Snippets, SearchSnippet{Line: lineNo, Text: snippetAround(text, at)})
+		}
+	}
+
+	if q.ascii {
+		// lower and data share offsets: find lines in lower, show data.
+		lineNo := 0
+		for off := 0; off < len(lower); {
+			lineNo++
+			end := bytes.IndexByte(lower[off:], '\n')
+			if end < 0 {
+				end = len(lower)
+			} else {
+				end += off
+			}
+			if at := firstIndex(lower[off:end], q.bterms); at >= 0 {
+				addLine(lineNo, data[off:end], at)
+			}
+			off = end + 1
+		}
+		return res, true
+	}
+
+	// Unicode lowering can change lengths, so each line is lowered on its
+	// own; a match offset only carries over when the length didn't change.
 	lineNo := 0
 	for len(data) > 0 {
 		lineNo++
@@ -193,28 +303,28 @@ func searchFile(root, rel string, terms []string) (res SearchResult, ok bool) {
 		} else {
 			line, data = data, nil
 		}
-		lowerLine := strings.ToLower(string(line))
-		at := -1
-		for _, t := range terms {
-			if i := strings.Index(lowerLine, t); i >= 0 && (at < 0 || i < at) {
-				at = i
-			}
-		}
+		lowerLine := bytes.ToLower(line)
+		at := firstIndex(lowerLine, q.bterms)
 		if at < 0 {
 			continue
 		}
-		res.Count++
-		if len(res.Snippets) < searchSnippetsPerFile {
-			text := strings.TrimRight(string(line), "\r")
-			// Byte offsets in the lower-cased line only map onto the original
-			// when lower-casing didn't change the length.
-			if len(lowerLine) != len(line) {
-				at = 0
-			}
-			res.Snippets = append(res.Snippets, SearchSnippet{Line: lineNo, Text: snippetAround(text, at)})
+		if len(lowerLine) != len(line) {
+			at = 0
 		}
+		addLine(lineNo, line, at)
 	}
 	return res, true
+}
+
+// firstIndex returns the earliest offset in s of any of terms, or -1.
+func firstIndex(s []byte, terms [][]byte) int {
+	at := -1
+	for _, t := range terms {
+		if i := bytes.Index(s, t); i >= 0 && (at < 0 || i < at) {
+			at = i
+		}
+	}
+	return at
 }
 
 // snippetAround trims a long line to searchSnippetMaxRunes, keeping the match
