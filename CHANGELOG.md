@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+
+## [v0.31.2] - 2026-12-29
+
 - [security] Opening an untrusted folder could run script with your session and read files outside it: a cloned repository that ships an `.obsidian` folder counted as an Obsidian vault, where raw HTML in notes (such as `<img onerror=…>` in the README) was shown as-is. HTML in notes is now reduced to safe formatting: text markup, colors, tables, `<details>`, pictures, audio, video, and YouTube or Vimeo embeds. Scripts, `<style>`, `<svg>`, forms, custom classes and other iframes are dropped
 - [security] Symlinks that lead out of the served folder are no longer followed in the owner's view either (they already weren't in shares and raw files), and search leaves them out. If you relied on such a link, serve the folder it points to instead
 
