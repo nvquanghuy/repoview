@@ -1130,6 +1130,19 @@ test.describe("Desktop sidebar toggle", () => {
 });
 
 test.describe("Rendering safety", () => {
+  test("raw HTML in a vault note keeps formatting but runs no script", async ({ page }) => {
+    const missing = page.waitForResponse((r) => r.url().includes("missing.png"));
+    await page.goto("/raw-html.md");
+    const content = page.locator("#content-area .markdown-body");
+    await expect(content.locator("span", { hasText: "red text" })).toHaveCSS("color", "rgb(255, 0, 0)");
+    await missing; // the image failed to load, so an onerror would have run
+    expect(await content.locator("[onerror]").count()).toBe(0);
+    expect(await page.evaluate(() => (window as any).__rvXSS)).toBeUndefined();
+    await expect(content.locator("a.wiki-link-broken")).toHaveAttribute("href", "#");
+    await content.locator("a.wiki-link-valid").click();
+    await expect(page).toHaveURL(/\/mermaid\.md$/);
+  });
+
   // Serve a crafted markdown file without touching the fixtures.
   async function serveMarkdown(page, html: string) {
     await page.route("**/api/file?path=evil.md", (route) =>

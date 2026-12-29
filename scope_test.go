@@ -103,10 +103,11 @@ func TestScopeResolve_Restricted(t *testing.T) {
 	}
 }
 
-func TestScopeResolve_OwnerFollowsSymlinks(t *testing.T) {
+func TestScopeResolve_OwnerFollowsSymlinksInsideRoot(t *testing.T) {
 	root := shareFixture(t)
 	sc := scope{root: root}
-	// The owner sees the whole root, symlinks included (unchanged behaviour).
+	// The owner sees the whole root, including through symlinks that stay in
+	// it (leaving it: TestOwner_SymlinksLeavingRootRefused).
 	if _, err := sc.resolve("shared/out-link"); err != nil {
 		t.Fatalf("owner should follow symlinks: %v", err)
 	}

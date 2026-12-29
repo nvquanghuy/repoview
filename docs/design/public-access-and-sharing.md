@@ -19,8 +19,7 @@ feature, see the README ("Public access and sharing").
    other.
 
 Non-goals: user accounts, per-person permissions, write access, TLS
-termination (a proxy does that), HTML sanitising of note content (see
-"Known limitations").
+termination (a proxy does that).
 
 ## Decisions
 
@@ -166,7 +165,7 @@ sent) gave them nothing. `agent.go` serves them the same share URLs as text.
 | root | served folder | shared folder | the file's folder |
 | `only` | – | – | the file |
 | dot-paths (`.env`, `.git/`) | visible | hidden, also behind a symlink inside the share (`env -> .env`) | hidden (except the shared file itself) |
-| symlinks leaving the root | followed (raw: refused) | refused | refused |
+| symlinks leaving the root | refused | refused | refused |
 | `..` in a request | refused | refused | refused |
 
 The websocket hub sends each client paths relative to its own scope and
@@ -260,6 +259,8 @@ repo, downloaded docs, a synced `.git` directory), and resource exhaustion.
 | Word documents | mammoth runs with `includeEmbeddedStyleMap: false`: a `.docx` may carry its own style map, which maps text to any tag with any attributes (`img[onerror=…]`, `iframe[srcdoc=…]`), i.e. script on our origin with the viewer's session. Not relied on alone: the output is parsed in an inert `<template>` and reduced to an allowlist (`sanitizeDocxHTML`: document tags; `href` only http(s)/mailto/`#`; `src` only `data:image/`; no event handlers or styles) before it is inserted. |
 | Ids in rendered content | Notes and Word files set element ids (goldmark heading ids, raw HTML, mammoth footnotes). `getElementById` returns the first match and the content area precedes the dialogs, so `# Share password` used to replace the Share dialog's password field. `isolateContentIds` prefixes every `id` and `name` in rendered content with `user-content-` right after insertion; fragments stay unprefixed (`#setup`) and `contentAnchor` maps them back. App code never looks up content by raw id. |
 | Untrusted content in the SPA | SVG previews use `<img>`, never inline markup. Mermaid sources are re-rendered from text (`textContent`), never `innerHTML`; `securityLevel: 'strict'`. goldmark autolinks with `javascript:`/`vbscript:`/`data:` URLs lose their link (`markdown_safety.go`; goldmark only filters `[text](url)` links), and the SPA strips such URLs from every rendered markdown link as a second layer (Word links: see above), using `URL` parsing so `java\tscript:` is caught. Index placeholders are filled in one pass so names can't splice values into the injected config. Third-party scripts (mermaid, mammoth) are pinned to exact versions with SRI. |
+| Raw HTML in Obsidian notes | A folder is a vault as soon as it holds `.obsidian/`, which any cloned repository can ship, and in vaults goldmark lets raw HTML through. The SPA inserts it into its own page, so `<img onerror=…>` in a README ran script with the viewer's session on opening the folder. The rendered note is now reduced to an allowlist (`html_sanitize.go`, bluemonday): document markup, a few CSS properties, the renderer's own classes only (a note can't borrow the app's dialog classes), pictures, audio, video, and iframes only for YouTube and Vimeo. |
+| Symlinks leaving the served folder | A repository can also hold a symlink to `~/.ssh`. `scope.resolve` refuses such links for the owner too, and file lists (which search and backlinks read) leave them out. To view a folder elsewhere, serve it directly. |
 | Symlinked share roots | The shared item must resolve (after symlinks) inside the served root, at creation and on every visit, so a shared folder later replaced by a symlink (a pull, a sync) exposes nothing. |
 | No repository-configured commands | Share visitors never cause `git` to run (their file lists come from a walk). The owner's `git ls-files` runs with `core.fsmonitor=false`, `core.untrackedCache=false`, `protocol.allow=never`, `GIT_NO_LAZY_FETCH=1` and no system config, so a planted `.git/config` can't execute commands: not through fsmonitor, and not through a partial clone whose missing blobs (a skip-worktree `.gitignore`) would make git fetch them with the repository's `core.sshCommand` or an `ext::` remote. It also has a 10 s timeout (a FIFO as `.gitignore` or `core.excludesFile` would block it forever), after which the listing falls back to a walk. |
 | Config dir outside the served folder | Startup refuses a config dir (after resolving symlinks; a relative `REPOVIEW_CONFIG_DIR` is made absolute first) inside the served folder: its `secret` forges share sessions and its share store holds every share id and password hash, and both would be served like any other file. The update-check state also lives there (`0600`, written atomically); without a config dir it's skipped rather than kept in a shared temp folder. |
@@ -285,12 +286,6 @@ Every confirmed finding is fixed and has a regression test.
 
 ## Known limitations / future work
 
-- **Raw HTML in Obsidian notes.** In Obsidian vaults markdown is rendered
-  with raw HTML enabled (pre-existing behaviour, needed for embeds), and the
-  SPA inserts it into the page. A note containing e.g. `<img onerror=…>` runs
-  script for whoever views it, owner included. Planned: sanitise the rendered
-  HTML while keeping Obsidian formatting. Until then, don't serve vaults that
-  contain notes from untrusted sources.
 - No server-side session revocation (logout is per device; password change
   ends all owner sessions).
 - Rate-limit state is per process and resets on restart.
@@ -323,8 +318,8 @@ Every confirmed finding is fixed and has a regression test.
 5. Optional defense in depth: put a Cloudflare Access policy (your email)
    on everything except `/s/*` and `/api/icons/*`, so the owner area needs
    SSO before RepoView's own password, while share links stay public.
-6. Don't serve folders that contain Obsidian notes, `.git` directories or
-   HTML from sources you don't trust (see Known limitations).
+6. Be careful with folders that contain `.git` directories or HTML from
+   sources you don't trust (see HTML previews for what a page can leak).
 7. Rebuild/update when Go or goldmark security releases land
    (`govulncheck ./...`).
 
@@ -364,6 +359,8 @@ Every confirmed finding is fixed and has a regression test.
   (one client exhausting a login's budget, preview tokens opening the whole
   root, DNS rebinding in local mode, dotfile single-file shares, `/` as root,
   unclean watch paths, the websocket cap under concurrency, non-UTF-8 names).
+- `html_sanitize_test.go`: script vectors and kept formatting in vault notes;
+  owner symlinks leaving the root on every endpoint.
 - `render_security_test.go`: autolink script URLs, single-pass placeholders,
   top-level raw sandbox, local-mode headers.
 - `hardening4_test.go`: canonical share base (crafted slugs), unsafe stored

@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"html"
@@ -205,7 +206,7 @@ func handleTree(w http.ResponseWriter, r *http.Request) {
 	sc := scopeOf(r)
 	dirPath, err := sc.resolve(reqPath)
 	if err != nil {
-		http.Error(w, "invalid path", http.StatusBadRequest)
+		http.Error(w, pathErrorText(err), http.StatusBadRequest)
 		return
 	}
 
@@ -313,7 +314,7 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 
 	filePath, err := scopeOf(r).resolve(reqPath)
 	if err != nil {
-		http.Error(w, "invalid path", http.StatusBadRequest)
+		http.Error(w, pathErrorText(err), http.StatusBadRequest)
 		return
 	}
 
@@ -656,6 +657,11 @@ func renderMarkdown(w io.Writer, data []byte) {
 		fmt.Fprintf(w, "<pre>%s</pre>", html.EscapeString(string(body)))
 		return
 	}
+	if isObsidianVault {
+		// Raw HTML was let through: reduce it to safe markup (html_sanitize.go).
+		w.Write(sanitizeNoteHTML(buf.Bytes()))
+		return
+	}
 	buf.WriteTo(w)
 }
 
@@ -836,6 +842,10 @@ func serveRawFile(w http.ResponseWriter, r *http.Request, rel string) {
 	}
 	sc := scopeOf(r)
 	filePath, err := sc.resolve(rel)
+	if errors.Is(err, errLinkOutside) {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -27,10 +28,21 @@ var gitTimeout = 10 * time.Second
 type scope struct {
 	root       string // absolute directory request paths are relative to
 	only       string // when set, the single file (a name in root) visible in this scope
-	restricted bool   // shares: hide dot-paths and refuse symlinks that escape root
+	restricted bool   // shares: hide dot-paths, also behind symlinks
 }
 
-var errOutsideScope = errors.New("path outside scope")
+var (
+	errOutsideScope = errors.New("path outside scope")
+	errLinkOutside  = errors.New("this link points outside the served folder")
+)
+
+// pathErrorText is what a request for an unresolvable path is told.
+func pathErrorText(err error) string {
+	if errors.Is(err, errLinkOutside) {
+		return err.Error()
+	}
+	return "invalid path"
+}
 
 // checkRel normalises a slash-separated request path and decides whether it
 // is visible in a scope. It touches no filesystem. "." means the scope root.
@@ -93,6 +105,14 @@ func (s scope) resolve(rel string) (string, error) {
 		if err != nil || !s.realPathInside(realRoot, abs, cleaned) {
 			return "", errOutsideScope
 		}
+		return abs, nil
+	}
+	// The owner's files are untrusted too (a cloned repository can hold a
+	// symlink to ~/.ssh), so links leaving the root are refused here as well.
+	// Paths that don't exist can't leak anything; handlers answer 404.
+	_, err := realPathInRoot(s.root, abs)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return "", errLinkOutside
 	}
 	return abs, nil
 }
@@ -278,10 +298,39 @@ func invalidateFileLists() { fileListGen.Add(1) }
 // respects .gitignore; includes untracked files, so new ones show up before
 // they are committed) and falling back to a walk.
 func listFilesIn(root string) []string {
-	if files := gitFiles(root); len(files) > 0 {
-		return files
+	files := gitFiles(root)
+	if len(files) == 0 {
+		files = walkFiles(root)
 	}
-	return walkFiles(root)
+	return filesInside(root, files)
+}
+
+// filesInside drops files that are really outside root, because they or a
+// folder above them are symlinks leaving it: search and backlinks read every
+// listed file. Only symlinks and each distinct folder need the costly check.
+func filesInside(root string, files []string) []string {
+	dirs := map[string]bool{} // folder -> inside root
+	out := files[:0]
+	for _, f := range files {
+		abs := filepath.Join(root, filepath.FromSlash(f))
+		dir := filepath.Dir(abs)
+		inside, ok := dirs[dir]
+		if !ok {
+			_, err := realPathInRoot(root, dir)
+			inside = err == nil
+			dirs[dir] = inside
+		}
+		if !inside {
+			continue
+		}
+		if info, err := os.Lstat(abs); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			if _, err := realPathInRoot(root, abs); err != nil {
+				continue
+			}
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // gitFiles runs `git ls-files` with the repository's command-running
