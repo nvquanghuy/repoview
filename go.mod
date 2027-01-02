@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/alecthomas/chroma/v2 v2.23.1
-	github.com/fsnotify/fsnotify v1.9.0
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gofrs/flock v0.13.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/microcosm-cc/bluemonday v1.0.27
